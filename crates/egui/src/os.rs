@@ -21,6 +21,7 @@ pub enum OperatingSystem {
     Windows,
 
     /// `HarmonyOS` / `OpenHarmony`
+    #[cfg(target_env = "ohos")]
     OpenHarmony,
 }
 
@@ -39,8 +40,6 @@ impl OperatingSystem {
             Self::Android
         } else if cfg!(target_os = "ios") {
             Self::IOS
-        } else if cfg!(target_env = "ohos") {
-            Self::OpenHarmony
         } else if cfg!(target_os = "macos") {
             Self::Mac
         } else if cfg!(target_os = "windows") {
@@ -51,7 +50,14 @@ impl OperatingSystem {
             || cfg!(target_os = "netbsd")
             || cfg!(target_os = "openbsd")
         {
-            Self::Nix
+            #[cfg(target_env = "ohos")]
+            {
+                Self::OpenHarmony
+            }
+            #[cfg(not(target_env = "ohos"))]
+            {
+                Self::Nix
+            }
         } else {
             Self::Unknown
         }
@@ -59,6 +65,10 @@ impl OperatingSystem {
 
     /// Helper: try to guess from the user-agent of a browser.
     pub fn from_user_agent(user_agent: &str) -> Self {
+        #[cfg(target_env = "ohos")]
+        if user_agent.contains("OpenHarmony") || user_agent.contains("Openharmony") {
+            return Self::OpenHarmony;
+        }
         if user_agent.contains("Android") {
             Self::Android
         } else if user_agent.contains("like Mac") {
@@ -67,8 +77,6 @@ impl OperatingSystem {
             Self::Windows
         } else if user_agent.contains("Mac") {
             Self::Mac
-        } else if user_agent.contains("OpenHarmony") || user_agent.contains("Openharmony") {
-            Self::OpenHarmony
         } else if user_agent.contains("Linux")
             || user_agent.contains("X11")
             || user_agent.contains("Unix")

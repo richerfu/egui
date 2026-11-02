@@ -87,11 +87,7 @@ image = { workspace = true, default-features = false, features = ["png"], option
 
 # feature accesskit
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
-accesskit_winit = { workspace = true, optional = true, default-features = false, features = [
-  "accesskit_unix",
-  "async-io",
-  "rwh_06",
-] }
+accesskit_winit = { workspace = true, optional = true }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
 accesskit_winit = { workspace = true, optional = true, default-features = false, features = [
