@@ -18,6 +18,7 @@ pub fn storage_dir(app_id: &str) -> Option<PathBuf> {
     use egui::os::OperatingSystem as OS;
     use std::env::var_os;
     match OS::from_target_os() {
+        OS::Nix if cfg!(target_env = "ohos") => None,
         OS::Nix => var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -36,8 +37,6 @@ pub fn storage_dir(app_id: &str) -> Option<PathBuf> {
         }),
         OS::Windows => roaming_appdata().map(|p| p.join(app_id).join("data")),
         OS::Unknown | OS::Android | OS::IOS => None,
-        #[cfg(target_env = "ohos")]
-        OS::OpenHarmony => None,
     }
 }
 

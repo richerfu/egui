@@ -19,10 +19,6 @@ pub enum OperatingSystem {
 
     /// Windows
     Windows,
-
-    /// `HarmonyOS` / `OpenHarmony`
-    #[cfg(target_env = "ohos")]
-    OpenHarmony,
 }
 
 impl Default for OperatingSystem {
@@ -50,14 +46,7 @@ impl OperatingSystem {
             || cfg!(target_os = "netbsd")
             || cfg!(target_os = "openbsd")
         {
-            #[cfg(target_env = "ohos")]
-            {
-                Self::OpenHarmony
-            }
-            #[cfg(not(target_env = "ohos"))]
-            {
-                Self::Nix
-            }
+            Self::Nix
         } else {
             Self::Unknown
         }
@@ -65,9 +54,8 @@ impl OperatingSystem {
 
     /// Helper: try to guess from the user-agent of a browser.
     pub fn from_user_agent(user_agent: &str) -> Self {
-        #[cfg(target_env = "ohos")]
         if user_agent.contains("OpenHarmony") || user_agent.contains("Openharmony") {
-            return Self::OpenHarmony;
+            return Self::Nix;
         }
         if user_agent.contains("Android") {
             Self::Android

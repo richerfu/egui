@@ -91,7 +91,7 @@ impl ImeResetId {
         // Process-unique even if a Context/Memory/State is replaced while a callback is queued.
         // Exhaustion remains conservative instead of wrapping into a previously accepted token.
         let serial = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
             })
             .ok()?;
