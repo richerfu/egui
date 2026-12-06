@@ -29,7 +29,9 @@ pub(super) struct TextAgentContext {
 )]
 extern "C" {
     fn egui_text_agent_session() -> JsValue;
+
     fn egui_text_agent_activate(session: &JsValue, active: bool);
+
     fn egui_text_agent_listener(session: &JsValue, callback: &js_sys::Function)
     -> js_sys::Function;
 }
@@ -37,6 +39,7 @@ extern "C" {
 struct Session {
     active: Cell<bool>,
     gate: JsValue,
+
     /// Only keys actually forwarded by this agent; do not reset unrelated keyboard state.
     forwarded_keys: RefCell<Vec<ForwardedKey>>,
 }
@@ -381,6 +384,7 @@ pub struct TextAgent {
     session: Rc<Session>,
     context: TextAgentContext,
     focus: Rc<FocusState>,
+
     /// The `lang` attribute of `input`.
     lang: RefCell<Option<String>>,
 }
@@ -606,9 +610,16 @@ impl TextAgent {
         true
     }
 
-    pub fn fail_reset(&self) {
+    /// Drops the request this agent could not complete and reports it as retired.
+    pub(crate) fn fail_reset(
+        &self,
+        request: egui::ImeResetId,
+        events: &mut Vec<egui::Event>,
+        repaint: &NeedRepaint,
+    ) {
         self.context.listeners.borrow_mut().requests.invalidate();
         self.focus.pending.borrow_mut().take();
+        retire_reset(request, events, repaint);
     }
 
     pub fn capture_reset_focus(&self, ime: &egui::output::IMEOutput) {
@@ -784,6 +795,19 @@ impl Drop for TextAgent {
     fn drop(&mut self) {
         self.retire();
     }
+}
+
+/// Reports a reset request that will never complete in the next raw batch, so a custom editor
+/// waiting for it asks again.
+pub(crate) fn retire_reset(
+    request: egui::ImeResetId,
+    events: &mut Vec<egui::Event>,
+    repaint: &NeedRepaint,
+) {
+    events.push(egui::Event::ImeResetRetired {
+        request_id: request,
+    });
+    repaint.repaint_asap();
 }
 
 fn same_key(a: &web_sys::KeyboardEvent, b: &web_sys::KeyboardEvent) -> bool {
@@ -1124,7 +1148,9 @@ mod browser_tests {
     )]
     extern "C" {
         fn egui_probe_input(kind: &str, composing: bool) -> web_sys::InputEvent;
+
         fn egui_probe_remove_failure(input: &web_sys::EventTarget, name: Option<&str>);
+
         fn egui_probe_add_failure(n: u32);
     }
 
@@ -1398,9 +1424,16 @@ mod browser_tests {
                 TextAgent::attach_unfocused(context.clone(), &canvas, true).is_err(),
                 "failed removal blocks a second group"
             );
-            agent.fail_reset(); // same failure branch as AppRunner
+            agent.fail_reset(request, &mut events, &repaint); // same failure branch as AppRunner
             assert!(!agent.complete_reset(request, &ime, &mut events, &repaint));
-            assert!(events.is_empty());
+            assert_eq!(
+                events,
+                vec![egui::Event::ImeResetRetired {
+                    request_id: request
+                }],
+                "the failed request is reported retired, never completed"
+            );
+            events.clear();
             egui_probe_remove_failure(&old, None);
             assert!(listeners.borrow_mut().retire());
             callback

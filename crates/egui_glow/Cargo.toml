@@ -43,10 +43,10 @@ links = ["egui-winit?/links"]
 winit = ["egui-winit", "dep:winit"]
 
 ## Enables Wayland support for winit.
-wayland = ["winit?/wayland"]
+wayland = ["winit?/wayland", "glutin-winit?/wayland"]
 
 ## Enables x11 support for winit.
-x11 = ["winit?/x11"]
+x11 = ["winit?/x11", "glutin-winit?/glx"]
 
 
 [dependencies]
@@ -65,6 +65,11 @@ document-features = { workspace = true, optional = true }
 # Native:
 winit = { workspace = true, optional = true, default-features = false, features = ["rwh_06"] }
 
+
+# eframe enables this dependency to forward desktop backend features to glutin-winit.
+# On OpenHarmony, glutin-winit 0.5 must use EGL even when wayland or x11 is enabled.
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))'.dependencies]
+glutin-winit = { workspace = true, optional = true }
 
 [dev-dependencies]
 glutin = { workspace = true, default-features = true } # examples/pure_glow

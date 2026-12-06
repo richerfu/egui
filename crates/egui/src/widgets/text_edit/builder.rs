@@ -873,6 +873,9 @@ impl<'t> TextEdit<'t> {
 
         // Our atom closure was now called, so the galley should always be available here
         let mut galley = get_galley.expect("Galley should be available here");
+        if interactive {
+            ui.memory_mut(|mem| mem.mark_text_candidate(id));
+        }
 
         // Don't send `OutputEvent::Clicked` when a user presses the space bar
         response.flags -= response::Flags::FAKE_PRIMARY_CLICKED;
@@ -1618,7 +1621,7 @@ fn events(
                             text.delete_surrounding_chars(cursor_range, before_chars, after_chars),
                         ))
                     }
-                    #[cfg(target_env = "ohos")]
+                    #[cfg(any(target_env = "ohos", test))]
                     ImeEvent::Selection { start, end } => {
                         ime_receipt_before = Some(committed_surrounding_text(
                             text,
@@ -1626,8 +1629,9 @@ fn events(
                             &state.cursor_purpose,
                             password,
                         ));
-                        let _ = clear_preedit_text(text, &cursor_range);
-                        state.cursor_purpose = TextEditCursorPurpose::Selection;
+                        if state.cursor_purpose.is_ime_composition() {
+                            clear_preedit_text(text, &cursor_range);
+                        }
                         let index = |offset| {
                             let mut units = 0;
                             text.as_str()
@@ -1643,7 +1647,7 @@ fn events(
                             CCursor::new(index(*end)),
                         )))
                     }
-                    #[cfg(target_env = "ohos")]
+                    #[cfg(any(target_env = "ohos", test))]
                     ImeEvent::DeleteSurroundingUtf16 { before, after } => {
                         ime_receipt_before = Some(committed_surrounding_text(
                             text,
@@ -1651,14 +1655,11 @@ fn events(
                             &state.cursor_purpose,
                             password,
                         ));
-                        let was_composing = state.cursor_purpose.is_ime_composition();
-                        let ccursor = clear_preedit_text(text, &cursor_range);
-                        let cursor_range = if was_composing {
-                            CCursorRange::one(ccursor)
+                        let cursor_range = if state.cursor_purpose.is_ime_composition() {
+                            CCursorRange::one(clear_preedit_text(text, &cursor_range))
                         } else {
                             cursor_range
                         };
-                        state.cursor_purpose = TextEditCursorPurpose::Selection;
                         let range = cursor_range.as_sorted_char_range();
                         let chars: Vec<_> = text.as_str().chars().collect();
                         let mut start = range.start.0.min(chars.len());
@@ -1998,6 +1999,47 @@ mod tests {
     use epaint::text::{CharIndex, grapheme};
 
     use super::mask_if_password;
+
+    #[test]
+    fn ohos_ime_selection_and_delete_use_committed_utf16_offsets() {
+        use crate::{Context, Event, Id, ImeEvent, RawInput, TextEdit};
+
+        let ctx = Context::default();
+        let id = Id::unique("ohos-ime");
+        let mut text = String::from("a😀bc");
+        let mut frame = |events: Vec<ImeEvent>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events: events.into_iter().map(Event::Ime).collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.memory_mut(|mem| mem.request_focus(id));
+                    TextEdit::singleline(&mut text).id(id).show(ui);
+                },
+            );
+            output.textures_delta.clear();
+            text.clone()
+        };
+
+        frame(vec![]);
+        let select = |start, end| ImeEvent::Selection { start, end };
+        let delete = |before, after| ImeEvent::DeleteSurroundingUtf16 { before, after };
+        // Moving an ordinary selection leaves the previously selected character alone.
+        assert_eq!(frame(vec![select(1, 3), select(3, 4)]), "a😀bc");
+        assert_eq!(frame(vec![delete(1, 0)]), "a😀c");
+        // The composition is transient; resolve the next selection in committed text.
+        assert_eq!(
+            frame(vec![ImeEvent::Preedit {
+                text: "日本".into(),
+                active_range_chars: None,
+            }]),
+            "a😀日本c"
+        );
+        assert_eq!(frame(vec![select(3, 3)]), "a😀c");
+        // One UTF-16 unit inside the surrogate pair removes the whole emoji.
+        assert_eq!(frame(vec![delete(1, 0)]), "ac");
+    }
 
     #[test]
     fn composition_deletion_remaps_its_visual_active_range() {

@@ -21,8 +21,8 @@ use crate::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{
-    ByteRangeExt as _, FallbackAlign, Galley, Glyph, LayoutJob, LayoutSection, LineBreakKind,
-    LineBreaker, PlacedRow, Row, RowVisuals, TextDirection, VariationCoords,
+    ByteRangeExt as _, FallbackAlign, FontFeatures, Galley, Glyph, LayoutJob, LayoutSection,
+    LineBreakKind, LineBreaker, PlacedRow, Row, RowVisuals, TextDirection, VariationCoords,
     family::FamilyKey,
     font_face::{ClusterGlyph, FontFace, GlyphInfo, ShapedCluster, ShapedGlyph},
     glyph_atlas::{GlyphAllocation, OutlineGlyph, RasterGlyphAllocation},
@@ -326,9 +326,8 @@ fn layout_shaped_run(
         // Every glyph of a cluster was emitted for the cluster's first char.
         // Give each its own char, in logical order, so the row's chars are the text.
         if let Some(cluster_text) = run_text.get(byte_range.clone()) {
-            for (glyph, chr) in paragraph.glyphs[first_glyph..]
-                .iter_mut()
-                .zip(cluster_text.chars())
+            for (glyph, chr) in
+                core::iter::zip(&mut paragraph.glyphs[first_glyph..], cluster_text.chars())
             {
                 glyph.chr = chr;
             }
@@ -397,10 +396,10 @@ fn emit_cluster_bitmap(
 
     let mut advance_px = 0.0;
     let mut glyphs = Vec::with_capacity(glyph_range.len());
-    for (info, pos) in shaped.infos[glyph_range.clone()]
-        .iter()
-        .zip(&shaped.positions[glyph_range])
-    {
+    for (info, pos) in core::iter::zip(
+        &shaped.infos[glyph_range.clone()],
+        &shaped.positions[glyph_range],
+    ) {
         let glyph_id = skrifa::GlyphId::new(info.glyph_id);
         if glyph_id == skrifa::GlyphId::NOTDEF {
             return None;
@@ -809,6 +808,7 @@ fn layout_section(
                 run_text,
                 run.bidi_level % 2 == 1,
                 &format.coords,
+                &format.font_features,
                 shape_buffer,
                 flags,
             );
@@ -2008,7 +2008,7 @@ impl BidiLevels {
                         Some(unicode_bidi::Level::rtl()),
                     );
                     for (level, resolved) in
-                        levels[range.clone()].iter_mut().zip(&paragraph_info.levels)
+                        core::iter::zip(&mut levels[range.clone()], &paragraph_info.levels)
                     {
                         *level = resolved.number();
                     }
@@ -2277,7 +2277,7 @@ pub(crate) fn visual_indices(
     // changed after layout gets the logical order rather than a panic.
     let identity = if visual_order.len() == len { 0 } else { len };
     let reordered = if identity == 0 { visual_order } else { &[] };
-    (0..identity).chain(reordered.iter().map(|&i| i as usize))
+    core::iter::chain(0..identity, reordered.iter().map(|&i| i as usize))
 }
 
 /// Shape a text run and return the raw [`harfrust::GlyphBuffer`].
@@ -2290,6 +2290,7 @@ fn shape_text(
     text: &str,
     rtl: bool,
     coords: &VariationCoords,
+    features: &FontFeatures,
     mut buffer: harfrust::UnicodeBuffer,
     flags: harfrust::BufferFlags,
 ) -> harfrust::GlyphBuffer {
@@ -2327,7 +2328,14 @@ fn shape_text(
     });
     buffer.guess_segment_properties();
 
-    shaper.shape(buffer, harfrust::ShapeOptions::new())
+    // Each run lies within one section, so its features apply to the whole buffer:
+    let features: SmallVec<[harfrust::Feature; 2]> = features
+        .as_ref()
+        .iter()
+        .map(|&(tag, value)| harfrust::Feature::new(tag, value, ..))
+        .collect();
+
+    shaper.shape(buffer, harfrust::ShapeOptions::new().features(&features))
 }
 
 // ----------------------------------------------------------------------------
@@ -3954,12 +3962,14 @@ mod tests {
 
         // Left-to-right paragraph: only the Hebrew word is reversed.
         let galley = layout_simple(&mut fonts, "Hello שלום world");
-        let ltr: Vec<usize> = (0..=5).chain([9, 8, 7, 6]).chain(10..=15).collect();
+        let ltr: Vec<usize> =
+            core::iter::chain(core::iter::chain(0..=5, [9, 8, 7, 6]), 10..=15).collect();
         assert_visual_order(&galley.rows[0].row, &ltr);
 
         // Right-to-left paragraph: the words run right to left, the Latin word inside reads left to right.
         let galley = layout_simple(&mut fonts, "שלום Hello עולם");
-        let rtl: Vec<usize> = (10..=14).rev().chain(5..=9).chain((0..=4).rev()).collect();
+        let rtl: Vec<usize> =
+            core::iter::chain(core::iter::chain((10..=14).rev(), 5..=9), (0..=4).rev()).collect();
         assert_visual_order(&galley.rows[0].row, &rtl);
 
         // Each wrapped row is reordered on its own, and keeps its logical chars:
@@ -4553,6 +4563,8 @@ mod tests {
     /// epaint made before line breakers could be swapped.
     #[test]
     fn simple_line_breaker_keeps_the_old_breaks() {
+        // The rows are words cut into pieces, which the spell checker would flag:
+        // spellchecker:off
         #[rustfmt::skip]
         const CASES: &[(&str, bool, u32, &str)] = &[
             ("The quick brown fox jumps over the lazy dog", false, 3, "The| |qui|ck |bro|wn |fox| |jum|ps |ove|r |the| |laz|y |dog"),
@@ -4592,6 +4604,7 @@ mod tests {
             ("a\u{a0}b c\u{a0}d e\u{a0}f\u{a0}g", false, 10, "a\u{a0}b c\u{a0}d |e\u{a0}f\u{a0}g"),
             ("a\u{a0}b c\u{a0}d e\u{a0}f\u{a0}g", true, 3, "a\u{a0}b| c\u{a0}|d e|\u{a0}f\u{a0}|g"),
         ];
+        // spellchecker:on
         let mut fonts = tofu_fonts(Arc::new(SimpleLineBreaker));
         for &(text, break_anywhere, glyphs, expected) in CASES {
             let mut job = simple_job(text);
@@ -4768,5 +4781,82 @@ mod tests {
             galley.rows[0].rect(),
             galley.rows[1].rect()
         );
+    }
+
+    /// Space Grotesk's default digits are proportional; `tnum` makes them tabular.
+    fn digits_fonts() -> Fonts {
+        let mut definitions = FontDefinitions::empty();
+        definitions.font_data.insert(
+            "SpaceGrotesk-Digits".to_owned(),
+            Arc::new(FontData::from_static(include_bytes!(
+                "../../tests/fonts/SpaceGrotesk-Digits.ttf"
+            ))),
+        );
+        definitions.families.insert(
+            FontFamily::Proportional,
+            vec!["SpaceGrotesk-Digits".to_owned()],
+        );
+        Fonts::new(TextOptions::default(), definitions)
+    }
+
+    fn digits_job(text: &str, font_features: FontFeatures) -> LayoutJob {
+        LayoutJob::single_section(
+            text.to_owned(),
+            TextFormat {
+                font_id: FontId::proportional(20.0),
+                font_features,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn tnum_makes_digits_equally_wide() {
+        let mut fonts = digits_fonts();
+        let mut fonts = fonts.with_pixels_per_point(1.0);
+        let mut width = |text: &str, features: &FontFeatures| {
+            fonts
+                .layout_job(digits_job(text, features.clone()))
+                .rect
+                .width()
+        };
+        let none = FontFeatures::default();
+        let tnum = FontFeatures::new([(b"tnum", 1)]);
+
+        assert_ne!(width("1111", &none), width("0000", &none));
+        assert_eq!(width("1111", &tnum), width("0000", &tnum));
+    }
+
+    /// Text without features shapes exactly as the plain layout path does,
+    /// and a feature the font lacks changes nothing.
+    #[test]
+    fn missing_font_feature_lays_out_like_no_features() {
+        let mut fonts = digits_fonts();
+        let mut fonts = fonts.with_pixels_per_point(1.5);
+        let text = "0123456789";
+        let plain =
+            fonts.layout_no_wrap(text.to_owned(), FontId::proportional(20.0), Color32::GRAY);
+        let none = fonts.layout_job(digits_job(text, FontFeatures::default()));
+        let missing = fonts.layout_job(digits_job(text, FontFeatures::new([(b"smcp", 1)])));
+
+        assert_eq!(plain.rows[0].row.glyphs, none.rows[0].row.glyphs);
+        assert_eq!(plain.rect, none.rect);
+        assert_eq!(none.rows[0].row.glyphs, missing.rows[0].row.glyphs);
+    }
+
+    #[test]
+    fn font_features_are_part_of_the_galley_cache_key() {
+        let mut fonts = digits_fonts();
+        let mut fonts = fonts.with_pixels_per_point(1.0);
+        let tnum = FontFeatures::new([(b"tnum", 1)]);
+        let plain = fonts.layout_job(digits_job("1111", FontFeatures::default()));
+        let tabular = fonts.layout_job(digits_job("1111", tnum.clone()));
+
+        assert!(!Arc::ptr_eq(&plain, &tabular));
+        assert_ne!(plain.rect.width(), tabular.rect.width());
+        assert!(Arc::ptr_eq(
+            &tabular,
+            &fonts.layout_job(digits_job("1111", tnum))
+        ));
     }
 }

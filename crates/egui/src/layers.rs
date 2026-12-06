@@ -125,8 +125,13 @@ impl PaintList {
     /// Returns the index of the new [`Shape`] that can be used with `PaintList::set`.
     #[inline(always)]
     pub fn add(&mut self, clip_rect: Rect, shape: Shape) -> ShapeIdx {
+        self.add_clipped(ClippedShape::new(clip_rect, shape))
+    }
+
+    /// Append a complete record, including its post-tessellation transform.
+    pub(crate) fn add_clipped(&mut self, shape: ClippedShape) -> ShapeIdx {
         let idx = self.next_idx();
-        self.0.push(ClippedShape::new(clip_rect, shape));
+        self.0.push(shape);
         idx
     }
 
@@ -216,6 +221,15 @@ impl PaintList {
 pub struct GraphicLayers([IdMap<PaintList>; Order::COUNT]);
 
 impl GraphicLayers {
+    /// The number of shapes in each layer that has a paint list.
+    pub(crate) fn lens(&self) -> impl Iterator<Item = (LayerId, usize)> + '_ {
+        core::iter::zip(Order::ALL.iter(), &self.0).flat_map(|(order, lists)| {
+            lists
+                .iter()
+                .map(|(id, list)| (LayerId::new(*order, *id), list.0.len()))
+        })
+    }
+
     /// Get or insert the [`PaintList`] for the given [`LayerId`].
     pub fn entry(&mut self, layer_id: LayerId) -> &mut PaintList {
         self.0[layer_id.order as usize]

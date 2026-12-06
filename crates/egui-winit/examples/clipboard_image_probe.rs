@@ -34,6 +34,7 @@
 
 #[cfg(all(
     target_os = "linux",
+    not(target_env = "ohos"),
     feature = "wayland",
     feature = "clipboard",
     feature = "clipboard-image"
@@ -134,10 +135,7 @@ mod probe {
     fn seed_matches(image: &ColorImage) -> bool {
         image.size == [2, 2]
             && image.pixels.len() == SEED_RGBA.len()
-            && image
-                .pixels
-                .iter()
-                .zip(SEED_RGBA)
+            && core::iter::zip(&image.pixels, SEED_RGBA)
                 .all(|(pixel, expected)| pixel.to_srgba_unmultiplied() == expected)
     }
 
@@ -710,6 +708,7 @@ mod probe {
 
 #[cfg(all(
     target_os = "linux",
+    not(target_env = "ohos"),
     feature = "wayland",
     feature = "clipboard",
     feature = "clipboard-image"
@@ -751,6 +750,7 @@ fn main() {
 
 #[cfg(not(all(
     target_os = "linux",
+    not(target_env = "ohos"),
     feature = "wayland",
     feature = "clipboard",
     feature = "clipboard-image"

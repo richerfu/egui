@@ -46,12 +46,12 @@ pub enum ImeEvent {
     },
 
     /// Set the editor selection using UTF-16 document offsets.
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", test))]
     Selection { start: usize, end: usize },
 
     /// Delete UTF-16 units before/after the current selection. Whole Unicode
     /// characters are removed if a count intersects a surrogate pair.
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", test))]
     DeleteSurroundingUtf16 { before: usize, after: usize },
 
     /// Notifies when the IME was disabled.

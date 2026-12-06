@@ -213,7 +213,7 @@ pub use native::run::EframeWinitApplication;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
-pub use native::viewport_hooks::ViewportHooks;
+pub use native::viewport_hooks::{ViewportHooks, ViewportWindowKey};
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
@@ -327,6 +327,13 @@ pub fn run_native_ext(
     egui_ctx: Option<egui::Context>,
     app_creator: AppCreator<'_>,
 ) -> Result {
+    // Ability registers the handler asynchronously. Report this before entering its event loop.
+    #[cfg(target_env = "ohos")]
+    if native_options.root_viewport_mode == RootViewportMode::Windowless {
+        return Err(Error::UnsupportedConfiguration(
+            "windowless root viewports are not supported on OpenHarmony".into(),
+        ));
+    }
     let renderer = init_native(app_name, &mut native_options);
 
     match renderer {
@@ -525,6 +532,9 @@ pub enum Error {
     /// Something went wrong in user code when creating the app.
     AppCreation(Box<dyn core::error::Error + Send + Sync>),
 
+    /// A requested native mode is not supported on this platform or renderer.
+    UnsupportedConfiguration(String),
+
     /// An error from [`winit`].
     #[cfg(not(target_arch = "wasm32"))]
     Winit(winit::error::OsError),
@@ -596,6 +606,9 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::AppCreation(err) => write!(f, "app creation error: {err}"),
+            Self::UnsupportedConfiguration(reason) => {
+                write!(f, "unsupported configuration: {reason}")
+            }
 
             #[cfg(not(target_arch = "wasm32"))]
             Self::Winit(err) => {

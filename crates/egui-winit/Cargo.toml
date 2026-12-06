@@ -143,7 +143,10 @@ arboard = { workspace = true, optional = true, features = ["image-data"] }
 
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dev-dependencies]
 # The opt-in native clipboard probe maps a real private-compositor window without a GPU.
-softbuffer = { version = "0.4.8", default-features = false, features = ["wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4.8", default-features = false, features = [
+  "wayland",
+  "wayland-dlopen",
+] }
 
 [[example]]
 name = "clipboard_image_probe"
