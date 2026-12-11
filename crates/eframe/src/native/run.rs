@@ -265,8 +265,17 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         }
 
         if save {
-            log::debug!("Received an EventResult::Save - saving app state");
-            self.winit_app.save();
+            // On OpenHarmony `suspended()` already wrote the persistence state before the ability
+            // could go away; the integration's `EventResult::Save` for that same suspend must not
+            // write it a second time. The flag stays set until the next resume.
+            #[cfg(target_env = "ohos")]
+            let already_saved = self.suspended_saved;
+            #[cfg(not(target_env = "ohos"))]
+            let already_saved = false;
+            if !already_saved {
+                log::debug!("Received an EventResult::Save - saving app state");
+                self.winit_app.save();
+            }
         }
 
         if exit {
