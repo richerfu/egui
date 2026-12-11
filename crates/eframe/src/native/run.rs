@@ -112,6 +112,10 @@ struct WinitAppWrapper<T: WinitApp> {
     run_and_return: bool,
     #[cfg(target_env = "ohos")]
     surfaces_available: bool,
+    /// An OHOS suspend already wrote the persistence state; a second suspend before resuming
+    /// writes nothing more.
+    #[cfg(target_env = "ohos")]
+    suspended_saved: bool,
 }
 
 impl<T: WinitApp> WinitAppWrapper<T> {
@@ -126,6 +130,8 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             run_and_return,
             #[cfg(target_env = "ohos")]
             surfaces_available: false,
+            #[cfg(target_env = "ohos")]
+            suspended_saved: false,
         }
     }
 
@@ -422,6 +428,15 @@ impl<T: WinitApp> WinitAppWrapper<T> {
     }
 }
 
+/// Write the app's persistence state as the platform suspends it, through the same
+/// [`WinitApp::save`] the `EventResult::Save` path uses. OpenHarmony can destroy the ability after
+/// a suspend without a `Destroyed` event, so the state must be written before returning; a desktop
+/// suspend keeps the app alive and saves nothing here. Compiled on every platform for its test.
+#[cfg(any(target_env = "ohos", test))]
+fn save_on_suspend(app: &mut impl WinitApp) {
+    app.save();
+}
+
 impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_env = "ohos")]
@@ -429,6 +444,12 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
             self.surfaces_available = false;
             self.windows_next_repaint_times.clear();
             self.windows_redraw_deadlines.clear();
+            // The ability may be destroyed before it resumes, so write the persistence path now.
+            // A repeated suspend before the resume writes it only once.
+            if !self.suspended_saved {
+                save_on_suspend(&mut self.winit_app);
+                self.suspended_saved = true;
+            }
         }
         profiling::scope!("Event::Suspended");
 
@@ -442,6 +463,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         #[cfg(target_env = "ohos")]
         {
             self.surfaces_available = true;
+            self.suspended_saved = false;
         }
         profiling::scope!("Event::Resumed");
 
@@ -1292,5 +1314,102 @@ mod tests {
         route_window(&mut routes, second, document, &mut replaced);
         route_window(&mut routes, second, document, &mut replaced);
         assert_eq!(replaced, [(first, second)]);
+    }
+}
+
+#[cfg(test)]
+mod suspend_tests {
+    use std::sync::Arc;
+
+    use egui::ViewportId;
+    use winit::window::{Window, WindowId};
+
+    #[cfg(feature = "accesskit")]
+    use egui_winit::accesskit_winit;
+
+    use super::{EventResult, PassMode, WinitApp, save_on_suspend};
+
+    /// A [`WinitApp`] that counts the persistence saves `save_on_suspend` asks for.
+    #[derive(Default)]
+    struct SaveCounter {
+        saves: usize,
+    }
+
+    impl WinitApp for SaveCounter {
+        fn egui_ctx(&self) -> Option<&egui::Context> {
+            None
+        }
+
+        fn window(&self, _window_id: WindowId) -> Option<Arc<Window>> {
+            None
+        }
+
+        fn window_id_from_viewport_id(&self, _id: ViewportId) -> Option<WindowId> {
+            None
+        }
+
+        fn save(&mut self) {
+            self.saves += 1;
+        }
+
+        fn save_and_destroy(&mut self) {}
+
+        fn run_ui_and_paint(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+            _window_id: WindowId,
+            _mode: PassMode,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        fn suspended(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        fn resumed(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        fn device_event(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+            _device_id: winit::event::DeviceId,
+            _event: winit::event::DeviceEvent,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        fn window_event(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+            _window_id: WindowId,
+            _event: winit::event::WindowEvent,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        #[cfg(feature = "accesskit")]
+        fn on_accesskit_event(
+            &mut self,
+            _event: accesskit_winit::Event,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+    }
+
+    /// OpenHarmony can destroy the ability after a suspend without a destroy event, so the
+    /// persistence path must be written then, as `EventResult::Save` writes it.
+    #[test]
+    fn eframe_suspended_saves_persistence() {
+        let mut app = SaveCounter::default();
+        save_on_suspend(&mut app);
+        assert_eq!(app.saves, 1, "a suspend writes the persistence state once");
     }
 }
