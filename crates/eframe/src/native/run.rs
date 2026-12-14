@@ -1415,6 +1415,10 @@ mod suspend_tests {
 
     /// OpenHarmony can destroy the ability after a suspend without a destroy event, so the
     /// persistence path must be written then, as `EventResult::Save` writes it.
+    ///
+    /// Only the suspend handler itself is compiled for `target_env = "ohos"`; the integration's
+    /// storage write and the real `Suspended` event need the device, so the end-to-end
+    /// suspend → save → disk step is left to on-device acceptance.
     #[test]
     fn eframe_suspended_saves_persistence() {
         let mut app = SaveCounter::default();
