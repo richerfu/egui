@@ -472,7 +472,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
 }
 
 /// Write the app's persistence state as the platform suspends it, through the same
-/// [`WinitApp::save`] the `EventResult::Save` path uses. OpenHarmony can destroy the ability after
+/// [`WinitApp::save`] the `EventResult::Save` path uses. `OpenHarmony` can destroy the ability after
 /// a suspend without a `Destroyed` event, so the state must be written before returning; a desktop
 /// suspend keeps the app alive and saves nothing here. Compiled for the OHOS handler and its test.
 #[cfg(any(target_env = "ohos", test))]
@@ -1482,7 +1482,7 @@ mod suspend_tests {
         }
     }
 
-    /// OpenHarmony can destroy the ability after a suspend without a destroy event, so the
+    /// `OpenHarmony` can destroy the ability after a suspend without a destroy event, so the
     /// persistence path must be written then, as `EventResult::Save` writes it.
     ///
     /// The seam is the wrapper's save half of `suspended()`/`resumed()`; the real `Suspended` event
@@ -1492,29 +1492,59 @@ mod suspend_tests {
     fn eframe_suspended_saves_persistence_once_per_cycle() {
         // Order A: the suspend arrives first, then the integration's EventResult::Save for it.
         let mut wrapper = WinitAppWrapper::new(SaveCounter::default(), false);
-        assert!(wrapper.save_on_suspend_once(), "the first suspend writes the persistence state");
-        assert_eq!(wrapper.winit_app.saves, 1, "a suspend writes the persistence state once");
+        assert!(
+            wrapper.save_on_suspend_once(),
+            "the first suspend writes the persistence state"
+        );
+        assert_eq!(
+            wrapper.winit_app.saves, 1,
+            "a suspend writes the persistence state once"
+        );
 
-        assert!(!wrapper.save_on_suspend_once(), "a repeated suspend before the resume writes nothing more");
+        assert!(
+            !wrapper.save_on_suspend_once(),
+            "a repeated suspend before the resume writes nothing more"
+        );
         assert_eq!(wrapper.winit_app.saves, 1);
-        assert!(!wrapper.save_on_event_result_once(), "the same suspend's EventResult::Save does not write again");
+        assert!(
+            !wrapper.save_on_event_result_once(),
+            "the same suspend's EventResult::Save does not write again"
+        );
         assert_eq!(wrapper.winit_app.saves, 1);
 
         // A resume starts a new cycle, so the next suspend writes again.
         wrapper.resumed_after_suspend();
-        assert!(wrapper.save_on_suspend_once(), "a suspend after a resume writes again");
+        assert!(
+            wrapper.save_on_suspend_once(),
+            "a suspend after a resume writes again"
+        );
         assert_eq!(wrapper.winit_app.saves, 2);
 
         // Order B: the integration's EventResult::Save arrives before the suspend. It writes, and
         // records the write so the suspend that follows does not write a second time.
         let mut wrapper = WinitAppWrapper::new(SaveCounter::default(), false);
-        assert!(wrapper.save_on_event_result_once(), "EventResult::Save writes the persistence state");
-        assert!(!wrapper.save_on_event_result_once(), "a repeated EventResult::Save in the same cycle writes nothing");
-        assert!(!wrapper.save_on_suspend_once(), "the suspend after that save writes nothing more");
-        assert_eq!(wrapper.winit_app.saves, 1, "exactly one write per cycle in either event order");
+        assert!(
+            wrapper.save_on_event_result_once(),
+            "EventResult::Save writes the persistence state"
+        );
+        assert!(
+            !wrapper.save_on_event_result_once(),
+            "a repeated EventResult::Save in the same cycle writes nothing"
+        );
+        assert!(
+            !wrapper.save_on_suspend_once(),
+            "the suspend after that save writes nothing more"
+        );
+        assert_eq!(
+            wrapper.winit_app.saves, 1,
+            "exactly one write per cycle in either event order"
+        );
 
         wrapper.resumed_after_suspend();
-        assert!(wrapper.save_on_suspend_once(), "a resume after the save-first order starts a new cycle");
+        assert!(
+            wrapper.save_on_suspend_once(),
+            "a resume after the save-first order starts a new cycle"
+        );
         assert_eq!(wrapper.winit_app.saves, 2);
     }
 }
