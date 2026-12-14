@@ -146,6 +146,19 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         }
     }
 
+    /// The save half of `EventResult::Save`: write unless a suspend already wrote this cycle,
+    /// recording the write so a later `Suspended` does not write again. Returns whether it wrote.
+    #[cfg(any(target_env = "ohos", test))]
+    fn save_on_event_result_once(&mut self) -> bool {
+        if self.suspend_save.event_save_allowed() {
+            self.suspend_save.mark_written();
+            save_on_suspend(&mut self.winit_app);
+            true
+        } else {
+            false
+        }
+    }
+
     /// The save half of `resumed()`: a resume starts a new suspend/resume cycle.
     #[cfg(any(target_env = "ohos", test))]
     fn resumed_after_suspend(&mut self) {
@@ -282,16 +295,20 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         }
 
         if save {
-            // On OpenHarmony `suspended()` already wrote the persistence state before the ability
-            // could go away; the integration's `EventResult::Save` for that same suspend must not
-            // write it a second time. The flag stays set until the next resume.
+            // Exactly one write per suspend/resume cycle, whichever order the two events arrive
+            // in: `suspended()` writes first and suppresses this `EventResult::Save`, or this save
+            // writes first and records it so a later `Suspended` writes nothing. A resume starts a
+            // new cycle. On OpenHarmony the ability may go away after the suspend, so the write
+            // must happen then rather than only on the destroy path.
             #[cfg(target_env = "ohos")]
-            let already_saved = !self.suspend_save.event_save_allowed();
+            let wrote = self.save_on_event_result_once();
             #[cfg(not(target_env = "ohos"))]
-            let already_saved = false;
-            if !already_saved {
-                log::debug!("Received an EventResult::Save - saving app state");
+            let wrote = {
                 self.winit_app.save();
+                true
+            };
+            if wrote {
+                log::debug!("Received an EventResult::Save - saving app state");
             }
         }
 
@@ -482,6 +499,12 @@ impl SuspendSave {
             self.written = true;
             true
         }
+    }
+
+    /// Record a write from the `EventResult::Save` path so a later suspend in the same cycle
+    /// writes nothing more.
+    fn mark_written(&mut self) {
+        self.written = true;
     }
 
     /// The `EventResult::Save` path writes unless a suspend already wrote this cycle.
@@ -1467,19 +1490,31 @@ mod suspend_tests {
     /// on-device acceptance.
     #[test]
     fn eframe_suspended_saves_persistence_once_per_cycle() {
+        // Order A: the suspend arrives first, then the integration's EventResult::Save for it.
         let mut wrapper = WinitAppWrapper::new(SaveCounter::default(), false);
         assert!(wrapper.save_on_suspend_once(), "the first suspend writes the persistence state");
         assert_eq!(wrapper.winit_app.saves, 1, "a suspend writes the persistence state once");
 
-        // A repeated suspend before the resume writes nothing more, and neither does the
-        // EventResult::Save the same suspend produces.
         assert!(!wrapper.save_on_suspend_once(), "a repeated suspend before the resume writes nothing more");
         assert_eq!(wrapper.winit_app.saves, 1);
-        assert!(!wrapper.suspend_save.event_save_allowed(), "the same suspend's EventResult::Save does not write again");
+        assert!(!wrapper.save_on_event_result_once(), "the same suspend's EventResult::Save does not write again");
+        assert_eq!(wrapper.winit_app.saves, 1);
 
         // A resume starts a new cycle, so the next suspend writes again.
         wrapper.resumed_after_suspend();
         assert!(wrapper.save_on_suspend_once(), "a suspend after a resume writes again");
+        assert_eq!(wrapper.winit_app.saves, 2);
+
+        // Order B: the integration's EventResult::Save arrives before the suspend. It writes, and
+        // records the write so the suspend that follows does not write a second time.
+        let mut wrapper = WinitAppWrapper::new(SaveCounter::default(), false);
+        assert!(wrapper.save_on_event_result_once(), "EventResult::Save writes the persistence state");
+        assert!(!wrapper.save_on_event_result_once(), "a repeated EventResult::Save in the same cycle writes nothing");
+        assert!(!wrapper.save_on_suspend_once(), "the suspend after that save writes nothing more");
+        assert_eq!(wrapper.winit_app.saves, 1, "exactly one write per cycle in either event order");
+
+        wrapper.resumed_after_suspend();
+        assert!(wrapper.save_on_suspend_once(), "a resume after the save-first order starts a new cycle");
         assert_eq!(wrapper.winit_app.saves, 2);
     }
 }
