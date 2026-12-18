@@ -73,10 +73,6 @@
       "srcPath": "./plugins/notification"
     },
     {
-      "name": "plugin_process",
-      "srcPath": "./plugins/process"
-    },
-    {
       "name": "plugin_system_state",
       "srcPath": "./plugins/system-state"
     },

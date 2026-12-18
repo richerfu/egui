@@ -1509,7 +1509,7 @@ impl Viewport {
             return;
         }
         let id = self.ids.this;
-        let builder = self.builder.clone().with_visible(false);
+        let builder = epi_integration::initial_window_builder(&self.builder);
         let Some(window) = failed.prepare(id, || {
             let window =
                 super::windowless_root::create_document_window(egui_ctx, event_loop, &builder)
@@ -1539,7 +1539,7 @@ impl Viewport {
         #[cfg(not(feature = "accesskit"))]
         let _ = event_loop_proxy;
         egui_winit::update_viewport_info(&mut self.info, egui_ctx, &window, true);
-        self.show_after_first_paint = self.builder.visible != Some(false);
+        self.show_after_first_paint = epi_integration::should_show_after_first_paint(&self.builder);
         #[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "wayland"))]
         failed.on_document_attached(&window, self.show_after_first_paint);
         super::run::route_window(windows_id, window.id(), id, replaced_windows);
@@ -1568,10 +1568,11 @@ impl Viewport {
 
         let viewport_id = self.ids.this;
 
-        // Hidden until the first paint, so no unpainted window shows; an AccessKit adapter must
-        // also be attached before the window is first shown.
-        let hidden_builder = self.builder.clone().with_visible(false);
-        match egui_winit::create_window(egui_ctx, event_loop, &hidden_builder) {
+        // Hidden until the first paint on desktop, so no unpainted window shows; an AccessKit
+        // adapter must also be attached before the window is first shown. On OpenHarmony, preserve
+        // caller visibility so root isn't minimized and non-root windows create their XComponent.
+        let window_builder = epi_integration::initial_window_builder(&self.builder);
+        match egui_winit::create_window(egui_ctx, event_loop, &window_builder) {
             Ok(window) => {
                 super::run::route_window(windows_id, window.id(), viewport_id, replaced_windows);
                 super::viewport_hooks::with(|hooks| hooks.window_created(viewport_id, &window));
@@ -1605,7 +1606,8 @@ impl Viewport {
                 self.egui_winit = Some(egui_winit);
 
                 egui_winit::update_viewport_info(&mut self.info, egui_ctx, &window, true);
-                self.show_after_first_paint = self.builder.visible != Some(false);
+                self.show_after_first_paint =
+                    epi_integration::should_show_after_first_paint(&self.builder);
                 self.window = Some(window);
                 // Without a surface the window isn't attached: `window_attached` promises one.
                 if surface_attached {
@@ -1642,8 +1644,10 @@ fn create_window(
         event_loop,
         native_options,
         &mut window_settings,
-    )
-    .with_visible(false); // Start hidden until we render the first frame to fix white flash on startup (https://github.com/emilk/egui/pull/3631)
+    );
+    // Start hidden on desktop until we render the first frame to fix white flash on startup
+    // (https://github.com/emilk/egui/pull/3631); on OpenHarmony preserve caller visibility.
+    let viewport_builder = epi_integration::initial_window_builder(&viewport_builder);
 
     let window = egui_winit::create_window(egui_ctx, event_loop, &viewport_builder)?;
     epi_integration::apply_window_settings(&window, window_settings);

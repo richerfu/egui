@@ -761,15 +761,23 @@ impl State {
         profiling::function_scope!();
 
         #[cfg(target_env = "ohos")]
-        if raw_window_handle::HasWindowHandle::window_handle(window).is_err() {
-            return;
+        {
+            // On OpenHarmony `accesskit_winit` compiles with its no-op `null` adapter, yet
+            // `Adapter::with_event_loop_proxy` still panics if `window.is_visible() == Some(true)`.
+            // Leave `self.accesskit` unset because OHOS windows start visible to avoid minimizing
+            // the root Ability or deferring sub-window XComponent creation.
+            let _ = (event_loop, window, event_loop_proxy);
+            self.accesskit = None;
         }
 
-        self.accesskit = Some(accesskit_winit::Adapter::with_event_loop_proxy(
-            event_loop,
-            window,
-            event_loop_proxy,
-        ));
+        #[cfg(not(target_env = "ohos"))]
+        {
+            self.accesskit = Some(accesskit_winit::Adapter::with_event_loop_proxy(
+                event_loop,
+                window,
+                event_loop_proxy,
+            ));
+        }
     }
 
     /// Call this once a graphics context has been created to update the maximum texture dimensions
@@ -2280,6 +2288,13 @@ impl State {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                #[cfg(target_env = "ohos")]
+                if self.pointer_touch_id.is_some() && *button == winit::event::MouseButton::Left {
+                    return EventResponse {
+                        repaint: false,
+                        consumed: false,
+                    };
+                }
                 self.on_mouse_button_input(*state, *button);
                 EventResponse {
                     repaint: true,
@@ -2294,6 +2309,13 @@ impl State {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                #[cfg(target_env = "ohos")]
+                if self.pointer_touch_id.is_some() {
+                    return EventResponse {
+                        repaint: false,
+                        consumed: false,
+                    };
+                }
                 let from = self.pointer_pos_in_points;
                 self.on_cursor_moved(window, *position);
                 let repaint = self
@@ -2447,6 +2469,10 @@ impl State {
                     self.held_keys.clear();
                     // A release that happens while another window has focus may never reach this one.
                     self.held_mouse_buttons.clear();
+                    #[cfg(target_env = "ohos")]
+                    {
+                        self.pointer_touch_id = None;
+                    }
                     #[cfg(target_os = "windows")]
                     self.pressed_processed_physical_keys.clear();
                     #[cfg(all(
@@ -2544,6 +2570,10 @@ impl State {
                 self.ime_reset.invalidate();
                 self.held_keys.clear();
                 self.held_mouse_buttons.clear();
+                #[cfg(target_env = "ohos")]
+                {
+                    self.pointer_touch_id = None;
+                }
                 self.modifiers = egui::Modifiers::default();
                 self.egui_input.focused = false;
                 self.egui_input
@@ -3165,8 +3195,18 @@ impl State {
         });
         // If we're not yet translating a touch or we're translating this very
         // touch …
-        if self.pointer_touch_id.is_none() || self.pointer_touch_id.unwrap_or_default() == touch.id
-        {
+        #[cfg(target_env = "ohos")]
+        let should_emulate_mouse = ohos_touch_should_emulate_mouse(
+            self.pointer_touch_id,
+            self.held_mouse_buttons.is_left_pressed(),
+            touch.id,
+            touch.phase,
+        );
+        #[cfg(not(target_env = "ohos"))]
+        let should_emulate_mouse = self.pointer_touch_id.is_none()
+            || self.pointer_touch_id.unwrap_or_default() == touch.id;
+
+        if should_emulate_mouse {
             // … emit PointerButton resp. PointerMoved events to emulate mouse
             match touch.phase {
                 winit::event::TouchPhase::Started => {
@@ -4096,12 +4136,35 @@ impl HeldMouseButtons {
         }
     }
 
+    #[cfg(any(target_env = "ohos", test))]
+    fn is_left_pressed(self) -> bool {
+        self.named & 1 != 0
+    }
+
     fn any(self) -> bool {
         self.named != 0 || self.other != 0
     }
 
     fn clear(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// On `OpenHarmony` 2in1 devices (touchscreen + mouse/trackpad), arbitrate which
+/// touch event is allowed to synthesize primary mouse pointer events so touch
+/// and physical mouse input never double-trigger or hijack each other.
+#[cfg(any(target_env = "ohos", test))]
+fn ohos_touch_should_emulate_mouse(
+    pointer_touch_id: Option<u64>,
+    mouse_left_pressed: bool,
+    touch_id: u64,
+    phase: winit::event::TouchPhase,
+) -> bool {
+    match phase {
+        winit::event::TouchPhase::Started => pointer_touch_id.is_none() && !mouse_left_pressed,
+        winit::event::TouchPhase::Moved
+        | winit::event::TouchPhase::Ended
+        | winit::event::TouchPhase::Cancelled => pointer_touch_id == Some(touch_id),
     }
 }
 
@@ -5983,6 +6046,129 @@ mod tests {
         assert_eq!(
             logical_fallback_key_from_key_code(KeyCode::KeyC),
             Some(Key::C)
+        );
+    }
+
+    #[test]
+    fn ohos_2in1_touch_mouse_arbitration_prevents_double_trigger_and_hijack() {
+        use winit::event::TouchPhase;
+
+        // Normal single-finger tap: Started claims primary, Moved/Ended follow only that id.
+        assert!(ohos_touch_should_emulate_mouse(
+            None,
+            false,
+            0,
+            TouchPhase::Started
+        ));
+        assert!(ohos_touch_should_emulate_mouse(
+            Some(0),
+            true,
+            0,
+            TouchPhase::Moved
+        ));
+        assert!(ohos_touch_should_emulate_mouse(
+            Some(0),
+            true,
+            0,
+            TouchPhase::Ended
+        ));
+
+        // Duplicate Started for the active finger must not synthesize a second press.
+        assert!(!ohos_touch_should_emulate_mouse(
+            Some(0),
+            true,
+            0,
+            TouchPhase::Started
+        ));
+
+        // Secondary finger while primary finger is down is ignored for mouse emulation.
+        assert!(!ohos_touch_should_emulate_mouse(
+            Some(0),
+            true,
+            1,
+            TouchPhase::Started
+        ));
+        assert!(!ohos_touch_should_emulate_mouse(
+            Some(0),
+            true,
+            1,
+            TouchPhase::Moved
+        ));
+
+        // If primary finger lifts first (pointer_touch_id -> None), the remaining secondary
+        // finger must not hijack mouse emulation on Moved or emit a stray release on Ended.
+        assert!(!ohos_touch_should_emulate_mouse(
+            None,
+            false,
+            1,
+            TouchPhase::Moved
+        ));
+        assert!(!ohos_touch_should_emulate_mouse(
+            None,
+            false,
+            1,
+            TouchPhase::Ended
+        ));
+        assert!(!ohos_touch_should_emulate_mouse(
+            None,
+            false,
+            1,
+            TouchPhase::Cancelled
+        ));
+
+        // While physical mouse Left is held on a 2in1 device, a touch must not synthesize a
+        // duplicate primary press, nor emit a stray release after physical mouse Left releases.
+        let mut held = HeldMouseButtons::default();
+        held.set(winit::event::MouseButton::Left, true);
+        assert!(held.is_left_pressed());
+        assert!(!ohos_touch_should_emulate_mouse(
+            None,
+            held.is_left_pressed(),
+            2,
+            TouchPhase::Started
+        ));
+        held.set(winit::event::MouseButton::Left, false);
+        assert!(!held.is_left_pressed());
+        assert!(!ohos_touch_should_emulate_mouse(
+            None,
+            held.is_left_pressed(),
+            2,
+            TouchPhase::Moved
+        ));
+        assert!(!ohos_touch_should_emulate_mouse(
+            None,
+            held.is_left_pressed(),
+            2,
+            TouchPhase::Ended
+        ));
+    }
+
+    #[test]
+    fn enter_cr_and_synthetic_focus_loss_release_are_handled_cleanly() {
+        use crate::clipboard_bridge::InputKind;
+        use winit::event::ElementState;
+
+        // OHOS winit resolves `NamedKey::Enter` text to `"\r"` (matching desktop winit).
+        // Control characters must not generate duplicate `Event::Text` alongside `Key::Enter`.
+        assert!(
+            !is_printable_char('\r'),
+            "Enter carriage return text must not be emitted as printable Event::Text"
+        );
+        assert!(
+            !is_printable_char('\n'),
+            "newline control char must not be emitted as printable Event::Text"
+        );
+        assert!(
+            is_printable_char('a'),
+            "ordinary printable characters should still produce Event::Text"
+        );
+
+        // Synthetic key releases emitted before `Focused(false)` must not disturb clipboard state
+        // ahead of the focus-loss event itself.
+        assert_eq!(
+            clipboard_key_input_kind(ElementState::Released, true),
+            InputKind::NonInvalidating,
+            "synthetic focus-loss key release should be non-invalidating"
         );
     }
 }

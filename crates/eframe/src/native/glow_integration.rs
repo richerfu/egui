@@ -410,13 +410,15 @@ impl<'app> GlowWinitApp<'app> {
         let winit_window_builder = if logical_root {
             native_options.viewport.clone()
         } else {
-            epi_integration::viewport_builder(
+            let viewport_builder = epi_integration::viewport_builder(
                 egui_ctx.zoom_factor(),
                 event_loop,
                 native_options,
                 &mut window_settings,
-            )
-            .with_visible(false) // Start hidden until the first frame on the normal windowed path.
+            );
+            // Start hidden on desktop until the first frame on the normal windowed path;
+            // on OpenHarmony preserve caller visibility.
+            epi_integration::initial_window_builder(&viewport_builder)
         };
 
         let mut glutin_window_context = unsafe {
@@ -1854,8 +1856,9 @@ impl GlutinWindowContext {
         let Some(failed) = self.failed_opens.as_mut() else {
             return;
         };
-        let builder = viewport.builder.clone().with_visible(false);
-        let visible = viewport.builder.visible != Some(false);
+        let builder = epi_integration::initial_window_builder(&viewport.builder);
+        let show_after_first_paint =
+            epi_integration::should_show_after_first_paint(&viewport.builder);
         let Some((window, info, surface)) = failed.prepare(id, || {
             let (window, info) = create_window_for_viewport(
                 &self.egui_ctx,
@@ -1919,7 +1922,7 @@ impl GlutinWindowContext {
         #[cfg(feature = "accesskit")]
         state.init_accesskit(event_loop, &window, self.event_loop_proxy.clone());
         #[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "wayland"))]
-        failed.on_document_attached(&window, visible);
+        failed.on_document_attached(&window, show_after_first_paint);
         self.current_viewport = Some(id);
         super::run::route_window(
             &mut self.viewport_from_window,
@@ -1933,7 +1936,7 @@ impl GlutinWindowContext {
         viewport.egui_winit = Some(state);
         viewport.gl_surface = Some(surface);
         viewport.window = Some(window);
-        viewport.show_after_first_paint = visible;
+        viewport.show_after_first_paint = show_after_first_paint;
         viewport.transparent_hint = builder.transparent.unwrap_or(false);
         super::viewport_hooks::sync_window(
             &mut viewport.window_attachment,
@@ -1963,17 +1966,21 @@ impl GlutinWindowContext {
             window
         } else {
             log::debug!("Creating a window for viewport {viewport_id:?}");
-            // Hidden until the first paint, so no unpainted window shows; an AccessKit adapter
-            // must also be attached before the window is first shown.
+            // Hidden until the first paint on desktop, so no unpainted window shows; an AccessKit
+            // adapter must also be attached before the window is first shown. On OpenHarmony,
+            // preserve caller visibility so root isn't minimized and non-root windows create their
+            // XComponent surface.
+            let window_builder = epi_integration::initial_window_builder(&viewport.builder);
             let (window, viewport_info) = create_window_for_viewport(
                 &self.egui_ctx,
                 &self.gl_config,
-                &viewport.builder.clone().with_visible(false),
+                &window_builder,
                 event_loop,
                 true,
             )?;
             viewport.info = viewport_info;
-            viewport.show_after_first_paint = viewport.builder.visible != Some(false);
+            viewport.show_after_first_paint =
+                epi_integration::should_show_after_first_paint(&viewport.builder);
             viewport.transparent_hint = viewport.builder.transparent.unwrap_or(false);
             viewport.window.insert(window)
         };

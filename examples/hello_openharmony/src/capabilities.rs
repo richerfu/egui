@@ -187,11 +187,11 @@ impl Capabilities {
                                             window_id: 0,
                                             message: "egui native dialog".into(),
                                             detail: Some("中文与 Unicode 😀".into()),
-                                            level: 0,
-                                            appearance: None,
                                             buttons: vec!["OK".into(), "Cancel".into()],
                                             cancel_index: Some(1),
-                                            anchor: None
+                                            cancel_on_touch_outside: false,
+                                            x: None,
+                                            y: None,
                                         })
                                         .await
                                 ),
@@ -221,7 +221,7 @@ impl Capabilities {
                     }
                 });
                 ui.collapsing("More system capabilities", |ui| {
-                    use winit::platform::ohos::plugins::{menu::{MenuClient, MenuPopupRequest}, notification::{NotificationClient, ShowNotificationRequest}, system_state::SystemStateClient, process::Process};
+                    use winit::platform::ohos::plugins::{app_control::AppControlClient, menu::{MenuClient, MenuCommandItem, MenuPopupCommandsRequest}, notification::{NotificationClient, ShowNotificationRequest}, system_state::SystemStateClient};
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Inspect clipboard").clicked() {
                             let client = ClipboardClient::new(&self.app);
@@ -235,9 +235,12 @@ impl Capabilities {
                         if ui.button("Native menu").clicked() {
                             let client = MenuClient::new(&self.app);
                             self.run(ctx, async move { match client {
-                                Ok(client) => format!("Menu: {:?}", client.popup(MenuPopupRequest {
-                                    json_data: r#"[{"id":"hello","type":"normal","text":"Hello 鸿蒙 😀","enabled":true},{"id":"copy","type":"normal","text":"Copy text","enabled":true}]"#.into(),
-                                    x: None, y: None, window_id: "main".into()
+                                Ok(client) => format!("Menu: {:?}", client.popup_commands(MenuPopupCommandsRequest {
+                                    items: vec![
+                                        MenuCommandItem { id: "hello".into(), text: "Hello 鸿蒙 😀".into(), enabled: true },
+                                        MenuCommandItem { id: "copy".into(), text: "Copy text".into(), enabled: true },
+                                    ],
+                                    x: 0.0, y: 0.0, window_id: "main".into(), restore_focus_id: None
                                 }).await), Err(error) => error.to_string()
                             }});
                         }
@@ -245,7 +248,8 @@ impl Capabilities {
                             let client = NotificationClient::new(&self.app);
                             self.run(ctx, async move { match client {
                                 Ok(client) => format!("Notification: {:?}", client.show(ShowNotificationRequest {
-                                    tag: "egui-test".into(), title: "egui 鸿蒙".into(), body: "Native notification 😀".into(), actions: vec![]
+                                    tag: "egui-test".into(), title: "egui 鸿蒙".into(), body: "Native notification 😀".into(), actions: vec![],
+                                    silent: None, group: None, sender_name: None, image: None, avatar: None, slot: None,
                                 }).await), Err(error) => error.to_string()
                             }});
                         }
@@ -262,7 +266,7 @@ impl Capabilities {
                             }});
                         }
                         if ui.button("Restart app").clicked() {
-                            let client = Process::new(&self.app);
+                            let client = AppControlClient::new(&self.app);
                             self.run(ctx, async move { match client {
                                 Ok(client) => format!("Restart: {:?}", client.restart().await), Err(error) => error.to_string()
                             }});

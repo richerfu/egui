@@ -455,7 +455,11 @@ impl EpiIntegration {
                 window_settings.before_first_show(window);
             }
             // We keep hidden until we've painted something. See https://github.com/emilk/egui/pull/2279
-            window.set_visible(true);
+            // On OpenHarmony, default-visible windows start visible to avoid minimizing the root
+            // Ability; skip a redundant `set_visible(true)` call when already visible.
+            if !cfg!(target_env = "ohos") || window.is_visible() != Some(true) {
+                window.set_visible(true);
+            }
             if let Some(window_settings) = &self.restored_window_settings {
                 window_settings.after_first_show(window);
             }
@@ -543,4 +547,109 @@ pub fn load_egui_memory(_storage: Option<&dyn epi::Storage>) -> Option<egui::Mem
     }
     #[cfg(not(feature = "persistence"))]
     None
+}
+
+/// Returns a [`ViewportBuilder`] configured for initial native window creation.
+///
+/// On desktop targets, windows start hidden until the first frame is painted so no unpainted
+/// window flashes (and so `AccessKit` can attach before first show). On `OpenHarmony`, creating a
+/// hidden window minimizes the root Ability or defers non-root `XComponent` surface creation
+/// (which would deadlock first paint), so the caller's requested visibility is preserved.
+pub fn initial_window_builder(builder: &ViewportBuilder) -> ViewportBuilder {
+    initial_window_builder_for_target(builder, cfg!(target_env = "ohos"))
+}
+
+fn initial_window_builder_for_target(builder: &ViewportBuilder, is_ohos: bool) -> ViewportBuilder {
+    if is_ohos {
+        builder.clone()
+    } else {
+        builder.clone().with_visible(false)
+    }
+}
+
+/// Whether a newly created window should be shown via `set_visible(true)` after its first paint.
+pub fn should_show_after_first_paint(builder: &ViewportBuilder) -> bool {
+    should_show_after_first_paint_for_target(builder, cfg!(target_env = "ohos"))
+}
+
+fn should_show_after_first_paint_for_target(builder: &ViewportBuilder, is_ohos: bool) -> bool {
+    !is_ohos && builder.visible != Some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{initial_window_builder_for_target, should_show_after_first_paint_for_target};
+    use egui::ViewportBuilder;
+
+    #[test]
+    fn desktop_starts_hidden_and_shows_after_first_paint_unless_explicitly_hidden() {
+        let default_builder = ViewportBuilder::default();
+        assert_eq!(
+            initial_window_builder_for_target(&default_builder, false).visible,
+            Some(false),
+            "desktop default window should start hidden until first paint"
+        );
+        assert!(
+            should_show_after_first_paint_for_target(&default_builder, false),
+            "desktop default window should show after first paint"
+        );
+
+        let visible_builder = ViewportBuilder::default().with_visible(true);
+        assert_eq!(
+            initial_window_builder_for_target(&visible_builder, false).visible,
+            Some(false),
+            "desktop explicitly visible window should start hidden until first paint"
+        );
+        assert!(
+            should_show_after_first_paint_for_target(&visible_builder, false),
+            "desktop explicitly visible window should show after first paint"
+        );
+
+        let hidden_builder = ViewportBuilder::default().with_visible(false);
+        assert_eq!(
+            initial_window_builder_for_target(&hidden_builder, false).visible,
+            Some(false),
+            "desktop explicitly hidden window should remain hidden"
+        );
+        assert!(
+            !should_show_after_first_paint_for_target(&hidden_builder, false),
+            "desktop explicitly hidden window must not auto-show after first paint"
+        );
+    }
+
+    #[test]
+    fn ohos_preserves_requested_visibility_and_never_defers_first_show() {
+        let default_builder = ViewportBuilder::default();
+        assert_eq!(
+            initial_window_builder_for_target(&default_builder, true).visible,
+            None,
+            "OHOS default window must not force visible=false"
+        );
+        assert!(
+            !should_show_after_first_paint_for_target(&default_builder, true),
+            "OHOS default window should not defer show until after first paint"
+        );
+
+        let visible_builder = ViewportBuilder::default().with_visible(true);
+        assert_eq!(
+            initial_window_builder_for_target(&visible_builder, true).visible,
+            Some(true),
+            "OHOS explicitly visible window should stay visible=true"
+        );
+        assert!(
+            !should_show_after_first_paint_for_target(&visible_builder, true),
+            "OHOS explicitly visible window should not defer show"
+        );
+
+        let hidden_builder = ViewportBuilder::default().with_visible(false);
+        assert_eq!(
+            initial_window_builder_for_target(&hidden_builder, true).visible,
+            Some(false),
+            "OHOS explicitly hidden window should preserve visible=false"
+        );
+        assert!(
+            !should_show_after_first_paint_for_target(&hidden_builder, true),
+            "OHOS explicitly hidden window must stay hidden until explicitly shown"
+        );
+    }
 }

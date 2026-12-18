@@ -3,10 +3,8 @@ use egui::mutex::Mutex;
 use std::sync::{Arc, mpsc};
 
 use winit::platform::ohos::{
-    ability::OpenHarmonyApp,
-    plugins::clipboard::{ClipboardBridgePlugin, ClipboardClient},
-    plugins::permission::PermissionExt as _,
-    task::CommandQueue,
+    ability::OpenHarmonyApp, plugins::clipboard::ClipboardClient,
+    plugins::permission::PermissionExt as _, task::CommandQueue,
 };
 
 pub(super) struct Clipboard {
@@ -30,11 +28,7 @@ impl Clipboard {
     }
 
     fn revision(app: &OpenHarmonyApp) -> Option<u32> {
-        let plugin = app
-            .registered_plugin::<ClipboardBridgePlugin>()
-            .ok()
-            .flatten()?;
-        plugin.revision().ok()
+        ClipboardClient::new(app).ok()?.revision().ok()
     }
 
     pub fn get(&self) -> Option<String> {
