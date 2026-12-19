@@ -22,7 +22,16 @@ pub fn is_invisible_or_minimized(window: &Window) -> bool {
 ///
 /// On Windows, an invisible window also uses up all CPU:
 /// <https://github.com/emilk/egui/issues/7776>
+///
+/// On `OpenHarmony` this is a no-op: the event loop runs on the `ArkTS` UI thread, which must
+/// never block (that risks an app-freeze/ANR), and the system already stops vsync-driven
+/// redraws for hidden windows.
 pub fn sleep_if_invisible_or_minimized(window: Option<&Window>) {
+    #[cfg(target_env = "ohos")]
+    {
+        let _ = window;
+    }
+    #[cfg(not(target_env = "ohos"))]
     if window.is_some_and(is_invisible_or_minimized) {
         profiling::scope!("minimized_sleep");
         std::thread::sleep(core::time::Duration::from_millis(10));

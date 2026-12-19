@@ -266,6 +266,9 @@ pub struct State {
     /// Only one touch will be interpreted as pointer at any time.
     pointer_touch_id: Option<u64>,
 
+    /// The egui device id of [`Self::pointer_touch_id`], so a forced release can cancel it.
+    pointer_touch_device_id: Option<egui::TouchDeviceId>,
+
     /// The mouse buttons held right now, whatever `simulate_touch_screen` says. A move while one is held
     /// is a drag and always gets a pass; the pointer-move gate only sees moves with none held.
     held_mouse_buttons: HeldMouseButtons,
@@ -681,6 +684,7 @@ impl State {
 
             simulate_touch_screen: false,
             pointer_touch_id: None,
+            pointer_touch_device_id: None,
             held_mouse_buttons: HeldMouseButtons::default(),
 
             #[cfg(feature = "accesskit")]
@@ -2467,12 +2471,11 @@ impl State {
                     // Avoid sticky modifiers when focus is lost (egui clears its own copy too).
                     self.modifiers = egui::Modifiers::default();
                     self.held_keys.clear();
+                    // A touch that is emulating the primary pointer may never get its `Ended`
+                    // once focus is gone: release it cleanly so it cannot stay stuck.
+                    self.release_pointer_touch();
                     // A release that happens while another window has focus may never reach this one.
                     self.held_mouse_buttons.clear();
-                    #[cfg(target_env = "ohos")]
-                    {
-                        self.pointer_touch_id = None;
-                    }
                     #[cfg(target_os = "windows")]
                     self.pressed_processed_physical_keys.clear();
                     #[cfg(all(
@@ -2570,10 +2573,8 @@ impl State {
                 self.ime_reset.invalidate();
                 self.held_keys.clear();
                 self.held_mouse_buttons.clear();
-                #[cfg(target_env = "ohos")]
-                {
-                    self.pointer_touch_id = None;
-                }
+                self.pointer_touch_id = None;
+                self.pointer_touch_device_id = None;
                 self.modifiers = egui::Modifiers::default();
                 self.egui_input.focused = false;
                 self.egui_input
@@ -2609,6 +2610,16 @@ impl State {
                     self.ime_gate.forget_window();
                     self.ime_surrounding.forget_backend();
                 }
+                EventResponse {
+                    repaint: true,
+                    consumed: false,
+                }
+            }
+
+            WindowEvent::Occluded(true) => {
+                // A hidden window may never receive the `Ended` of a touch that is emulating the
+                // primary pointer: release it cleanly so it cannot stay stuck.
+                self.release_pointer_touch();
                 EventResponse {
                     repaint: true,
                     consumed: false,
@@ -3174,9 +3185,11 @@ impl State {
     fn on_touch(&mut self, window: &Window, touch: &winit::event::Touch) {
         let pixels_per_point = pixels_per_point(&self.egui_ctx, window);
 
+        let touch_device_id = egui::TouchDeviceId(egui::epaint::util::hash(touch.device_id));
+
         // Emit touch event
         self.egui_input.events.push(egui::Event::Touch {
-            device_id: egui::TouchDeviceId(egui::epaint::util::hash(touch.device_id)),
+            device_id: touch_device_id,
             id: egui::TouchId::from(touch.id),
             phase: to_egui_touch_phase(touch.phase),
             pos: egui::pos2(
@@ -3211,6 +3224,7 @@ impl State {
             match touch.phase {
                 winit::event::TouchPhase::Started => {
                     self.pointer_touch_id = Some(touch.id);
+                    self.pointer_touch_device_id = Some(touch_device_id);
                     // First move the pointer to the right location
                     self.on_cursor_moved(window, touch.location);
                     self.on_mouse_button_input(
@@ -3223,6 +3237,7 @@ impl State {
                 }
                 winit::event::TouchPhase::Ended => {
                     self.pointer_touch_id = None;
+                    self.pointer_touch_device_id = None;
                     self.on_mouse_button_input(
                         winit::event::ElementState::Released,
                         winit::event::MouseButton::Left,
@@ -3234,6 +3249,7 @@ impl State {
                 }
                 winit::event::TouchPhase::Cancelled => {
                     self.pointer_touch_id = None;
+                    self.pointer_touch_device_id = None;
                     #[cfg(target_env = "ohos")]
                     self.on_mouse_button_input(
                         winit::event::ElementState::Released,
@@ -3244,6 +3260,34 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Forcefully ends the touch that is currently emulating the primary mouse pointer, if any.
+    ///
+    /// Called when the window loses focus or becomes occluded: the platform may never deliver the
+    /// matching `Ended`/`Cancelled` for that touch. A stuck [`Self::pointer_touch_id`] would keep
+    /// the primary button pressed in egui and, on `OpenHarmony` 2in1 devices, swallow every later
+    /// physical mouse click and move.
+    ///
+    /// Emits a touch `Cancel`, a primary-button release and [`egui::Event::PointerGone`].
+    fn release_pointer_touch(&mut self) {
+        let device_id = self.pointer_touch_device_id.take();
+        let Some(touch_id) = self.pointer_touch_id.take() else {
+            return;
+        };
+        self.egui_input.events.push(egui::Event::Touch {
+            device_id: device_id.unwrap_or(egui::TouchDeviceId(0)),
+            id: egui::TouchId::from(touch_id),
+            phase: egui::TouchPhase::Cancel,
+            pos: self.pointer_pos_in_points.unwrap_or_default(),
+            force: None,
+        });
+        self.on_mouse_button_input(
+            winit::event::ElementState::Released,
+            winit::event::MouseButton::Left,
+        );
+        self.pointer_pos_in_points = None;
+        self.egui_input.events.push(egui::Event::PointerGone);
     }
 
     fn on_mouse_wheel(
@@ -5697,6 +5741,55 @@ mod tests {
 
         fn cursor_move_repaints(state: &State) -> bool {
             state.pointer_move_needs_repaint(Some(egui::pos2(10.0, 10.0)), egui::pos2(11.0, 10.0))
+        }
+
+        #[test]
+        fn forced_release_of_a_pointer_touch_unsticks_the_pointer() {
+            let mut state = gated_state();
+            state.egui_input.events.clear();
+
+            // Nothing to release: no events, no state change.
+            state.release_pointer_touch();
+            assert!(state.egui_input.events.is_empty());
+            assert_eq!(state.pointer_pos_in_points, Some(egui::pos2(10.0, 10.0)));
+
+            // Simulate a touch that started emulating the primary pointer and never ended
+            // (e.g. focus was lost or the window was occluded mid-touch).
+            state.pointer_touch_id = Some(7);
+            state.pointer_touch_device_id = Some(egui::TouchDeviceId(3));
+            press(&mut state, winit::event::MouseButton::Left, true);
+            assert!(state.held_mouse_buttons.is_left_pressed());
+            state.egui_input.events.clear();
+
+            state.release_pointer_touch();
+
+            assert_eq!(state.pointer_touch_id, None);
+            assert_eq!(state.pointer_touch_device_id, None);
+            assert!(!state.held_mouse_buttons.is_left_pressed());
+            assert_eq!(state.pointer_pos_in_points, None);
+            let events = &state.egui_input.events;
+            assert!(events.iter().any(|e| matches!(
+                e,
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(3),
+                    phase: egui::TouchPhase::Cancel,
+                    ..
+                }
+            ) && matches!(e, egui::Event::Touch { id, .. } if *id == egui::TouchId::from(7_u64))));
+            assert!(events.iter().any(|e| matches!(
+                e,
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                }
+            )));
+            assert!(matches!(events.last(), Some(egui::Event::PointerGone)));
+
+            // Releasing again is a no-op.
+            state.egui_input.events.clear();
+            state.release_pointer_touch();
+            assert!(state.egui_input.events.is_empty());
         }
 
         #[test]

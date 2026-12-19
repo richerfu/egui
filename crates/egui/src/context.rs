@@ -274,6 +274,13 @@ pub struct ViewportState {
     /// See [`crate::Options::sync_window_theme`].
     pub(crate) last_sent_window_theme: Option<crate::SystemTheme>,
 
+    /// The last title sent to this viewport via [`ViewportCommand::Title`].
+    ///
+    /// Used by [`Context::send_viewport_cmd_to`] to drop redundant title commands,
+    /// so that an app setting the same title every frame does not cause an
+    /// infinite repaint loop. Starts as `None` whenever a viewport is (re)created.
+    pub(crate) last_sent_title: Option<String>,
+
     /// The root [`Ui`] of the current pass.
     ///
     /// Only set between [`Context::begin_pass`] and [`Context::end_pass`].
@@ -5035,7 +5042,26 @@ impl Context {
     /// Send a command to a specific viewport.
     ///
     /// This lets you affect another viewport, e.g. resizing its window.
+    ///
+    /// Sending the same [`ViewportCommand::Title`] that was last sent to this viewport is a no-op:
+    /// it neither enqueues the command nor requests a repaint. This lets apps set their title
+    /// unconditionally each frame without spinning the event loop.
     pub fn send_viewport_cmd_to(&self, id: ViewportId, command: ViewportCommand) {
+        if let ViewportCommand::Title(title) = &command {
+            let unchanged = self.write(|ctx| {
+                let viewport = ctx.viewport_for(id);
+                if viewport.last_sent_title.as_deref() == Some(title.as_str()) {
+                    true
+                } else {
+                    viewport.last_sent_title = Some(title.clone());
+                    false
+                }
+            });
+            if unchanged {
+                return;
+            }
+        }
+
         self.request_repaint_of(id);
 
         if command.requires_parent_repaint() {
@@ -5514,6 +5540,66 @@ mod test {
     use crate::{FontDefinitions, Panel};
 
     use super::Context;
+
+    #[test]
+    fn repeated_title_command_is_deduplicated() {
+        use crate::{ViewportCommand, ViewportId};
+
+        let ctx = Context::default();
+        let id = ViewportId::ROOT;
+
+        let state = |ctx: &Context| {
+            ctx.write(|c| {
+                let v = c.viewport_for(id);
+                let num_title_cmds = v
+                    .commands
+                    .iter()
+                    .filter(|cmd| matches!(cmd, ViewportCommand::Title(_)))
+                    .count();
+                (num_title_cmds, v.repaint.causes.len())
+            })
+        };
+        let clear = |ctx: &Context| {
+            ctx.write(|c| {
+                let v = c.viewport_for(id);
+                v.commands.clear();
+                v.repaint.causes.clear();
+            });
+        };
+
+        clear(&ctx);
+
+        // First title: enqueued + repaint requested.
+        ctx.send_viewport_cmd_to(id, ViewportCommand::Title("Foo".to_owned()));
+        assert_eq!(state(&ctx), (1, 1));
+        clear(&ctx);
+
+        // Same title again: neither enqueued nor repaint requested.
+        ctx.send_viewport_cmd_to(id, ViewportCommand::Title("Foo".to_owned()));
+        ctx.send_viewport_cmd_to(id, ViewportCommand::Title("Foo".to_owned()));
+        assert_eq!(state(&ctx), (0, 0));
+
+        // Changed title: enqueued + repaint requested.
+        ctx.send_viewport_cmd_to(id, ViewportCommand::Title("Bar".to_owned()));
+        assert_eq!(state(&ctx), (1, 1));
+        clear(&ctx);
+
+        // Back to the old title is a change too.
+        ctx.send_viewport_cmd_to(id, ViewportCommand::Title("Foo".to_owned()));
+        assert_eq!(state(&ctx), (1, 1));
+        clear(&ctx);
+
+        // A removed + recreated viewport starts fresh.
+        ctx.write(|c| {
+            c.viewports.remove(&id);
+        });
+        ctx.write(|c| {
+            let v = c.viewport_for(id);
+            v.repaint.causes.clear();
+        });
+        ctx.send_viewport_cmd_to(id, ViewportCommand::Title("Foo".to_owned()));
+        assert_eq!(state(&ctx), (1, 1));
+    }
 
     #[cfg(debug_assertions)]
     #[test]
