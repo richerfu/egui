@@ -1571,7 +1571,10 @@ impl Viewport {
         // Hidden until the first paint on desktop, so no unpainted window shows; an AccessKit
         // adapter must also be attached before the window is first shown. On OpenHarmony, preserve
         // caller visibility so root isn't minimized and non-root windows create their XComponent.
-        let window_builder = epi_integration::initial_window_builder(&self.builder);
+        let window_builder = epi_integration::initial_viewport_builder(
+            &self.builder,
+            viewport_id == ViewportId::ROOT,
+        );
         match egui_winit::create_window(egui_ctx, event_loop, &window_builder) {
             Ok(window) => {
                 super::run::route_window(windows_id, window.id(), viewport_id, replaced_windows);
@@ -1647,7 +1650,7 @@ fn create_window(
     );
     // Start hidden on desktop until we render the first frame to fix white flash on startup
     // (https://github.com/emilk/egui/pull/3631); on OpenHarmony preserve caller visibility.
-    let viewport_builder = epi_integration::initial_window_builder(&viewport_builder);
+    let viewport_builder = epi_integration::initial_viewport_builder(&viewport_builder, true);
 
     let window = egui_winit::create_window(egui_ctx, event_loop, &viewport_builder)?;
     epi_integration::apply_window_settings(&window, window_settings);

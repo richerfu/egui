@@ -5098,6 +5098,48 @@ fn to_winit_ime_purpose(purpose: egui::IMEPurpose) -> winit::window::ImePurpose 
     }
 }
 
+/// Returns whether initial desktop geometry (`inner_size`, `position`, and `maximized`) from a
+/// [`ViewportBuilder`] should be applied when creating or configuring a window.
+///
+/// On `OpenHarmony`, the OS owns the already-open root window's initial geometry and placement;
+/// applying desktop geometry during root window creation triggers delayed async resize/move jumps
+/// after `startWindow` closes. Secondary child viewports and runtime [`ViewportCommand`]s still
+/// apply geometry normally.
+pub fn should_apply_initial_window_geometry(is_root: bool) -> bool {
+    should_apply_initial_window_geometry_for_target(cfg!(target_env = "ohos"), is_root)
+}
+
+fn should_apply_initial_window_geometry_for_target(is_ohos: bool, is_root: bool) -> bool {
+    !(is_ohos && is_root)
+}
+
+/// Clears OS-owned initial geometry fields (`inner_size`, `position`, `maximized`) when creating
+/// the root viewport on `OpenHarmony`.
+///
+/// Preserves constraints (`min_inner_size`, `max_inner_size`), title, icon, decorations, and
+/// resizable. Secondary child viewports (`is_root == false`) are returned unchanged.
+pub fn sanitize_initial_viewport_builder(
+    builder: &ViewportBuilder,
+    is_root: bool,
+) -> ViewportBuilder {
+    sanitize_initial_viewport_builder_for_target(builder, cfg!(target_env = "ohos"), is_root)
+}
+
+#[doc(hidden)]
+pub fn sanitize_initial_viewport_builder_for_target(
+    builder: &ViewportBuilder,
+    is_ohos: bool,
+    is_root: bool,
+) -> ViewportBuilder {
+    let mut builder = builder.clone();
+    if !should_apply_initial_window_geometry_for_target(is_ohos, is_root) {
+        builder.inner_size = None;
+        builder.position = None;
+        builder.maximized = None;
+    }
+    builder
+}
+
 /// Build and intitlaize a window.
 ///
 /// Wrapper around `create_winit_window_builder` and `apply_viewport_builder_to_window`.
@@ -6174,5 +6216,47 @@ mod tests {
             InputKind::NonInvalidating,
             "synthetic focus-loss key release should be non-invalidating"
         );
+    }
+
+    #[test]
+    fn ohos_root_initial_viewport_builder_clears_geometry_but_preserves_constraints_and_children() {
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Editor")
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([640.0, 480.0])
+            .with_max_inner_size([3840.0, 2160.0])
+            .with_position([100.0, 120.0])
+            .with_maximized(true)
+            .with_decorations(false)
+            .with_resizable(false);
+
+        // OHOS root viewport drops OS-owned initial geometry/maximized, keeps everything else.
+        assert!(!should_apply_initial_window_geometry_for_target(true, true));
+        let ohos_root = sanitize_initial_viewport_builder_for_target(&builder, true, true);
+        assert_eq!(ohos_root.inner_size, None);
+        assert_eq!(ohos_root.position, None);
+        assert_eq!(ohos_root.maximized, None);
+        assert_eq!(ohos_root.min_inner_size, builder.min_inner_size);
+        assert_eq!(ohos_root.max_inner_size, builder.max_inner_size);
+        assert_eq!(ohos_root.title, builder.title);
+        assert_eq!(ohos_root.decorations, builder.decorations);
+        assert_eq!(ohos_root.resizable, builder.resizable);
+
+        // OHOS secondary child viewports keep full initial geometry.
+        assert!(should_apply_initial_window_geometry_for_target(true, false));
+        let ohos_child = sanitize_initial_viewport_builder_for_target(&builder, true, false);
+        assert_eq!(ohos_child.inner_size, builder.inner_size);
+        assert_eq!(ohos_child.position, builder.position);
+        assert_eq!(ohos_child.maximized, builder.maximized);
+
+        // Non-OHOS root and child viewports keep full initial geometry.
+        assert!(should_apply_initial_window_geometry_for_target(false, true));
+        assert!(should_apply_initial_window_geometry_for_target(
+            false, false
+        ));
+        let desktop_root = sanitize_initial_viewport_builder_for_target(&builder, false, true);
+        assert_eq!(desktop_root.inner_size, builder.inner_size);
+        assert_eq!(desktop_root.position, builder.position);
+        assert_eq!(desktop_root.maximized, builder.maximized);
     }
 }

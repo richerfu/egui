@@ -12,7 +12,10 @@ use egui_winit::{EventResponse, WindowSettings};
 
 use crate::epi;
 
-#[cfg_attr(target_os = "ios", allow(dead_code, unused_variables, unused_mut))]
+#[cfg_attr(
+    any(target_os = "ios", target_env = "ohos"),
+    allow(dead_code, unused_variables, unused_mut)
+)]
 pub fn viewport_builder(
     egui_zoom_factor: f32,
     event_loop: &ActiveEventLoop,
@@ -27,9 +30,10 @@ pub fn viewport_builder(
     // and on Windows the window does not appear at all.
     let clamp_size_to_monitor_size = viewport_builder.clamp_size_to_monitor_size.unwrap_or(true);
 
-    // Always use the default window size / position on iOS. Trying to restore the previous position
-    // causes the window to be shown too small.
-    #[cfg(not(target_os = "ios"))]
+    // Always use the default window size / position on iOS and OpenHarmony. Trying to restore
+    // previous desktop coordinates causes iOS to open too small and OpenHarmony to teleport or
+    // resize the OS-managed root window after launch.
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
     let inner_size_points = if let Some(window_settings) = window_settings {
         // Restore pos/size from previous session
 
@@ -61,7 +65,7 @@ pub fn viewport_builder(
         viewport_builder.inner_size
     };
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
     if native_options.centered {
         profiling::scope!("center");
         if let Some(monitor) = event_loop
@@ -96,7 +100,7 @@ pub fn apply_window_settings(
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_env = "ohos")))]
 fn largest_monitor_point_size(egui_zoom_factor: f32, event_loop: &ActiveEventLoop) -> egui::Vec2 {
     profiling::function_scope!();
     let mut max_size = egui::Vec2::ZERO;
@@ -274,15 +278,19 @@ impl EpiIntegration {
 
         let restored_window_settings = window.and_then(|_| load_window_settings(frame.storage()));
         #[cfg(feature = "persistence")]
-        let normal_geometry = restored_window_settings
-            .map(|settings| settings.normal_geometry())
-            .or_else(|| {
-                // Nothing saved yet, so use the window's own geometry, unless it starts maximized:
-                let window = window?;
-                (!window.is_maximized() && window.fullscreen().is_none()).then(|| {
-                    egui_winit::WindowGeometry::from_window(egui_ctx.zoom_factor(), window)
+        let normal_geometry = if should_persist_window_settings() {
+            restored_window_settings
+                .map(|settings| settings.normal_geometry())
+                .or_else(|| {
+                    // Nothing saved yet, so use the window's own geometry, unless it starts maximized:
+                    let window = window?;
+                    (!window.is_maximized() && window.fullscreen().is_none()).then(|| {
+                        egui_winit::WindowGeometry::from_window(egui_ctx.zoom_factor(), window)
+                    })
                 })
-            });
+        } else {
+            None
+        };
 
         Self {
             frame,
@@ -491,6 +499,7 @@ impl EpiIntegration {
 
             if let Some(window) = window
                 && self.persist_window
+                && should_persist_window_settings()
             {
                 profiling::scope!("native_window");
                 let window_settings = WindowSettings::from_window(
@@ -529,8 +538,25 @@ const STORAGE_EGUI_MEMORY_KEY: &str = "egui";
 #[cfg(feature = "persistence")]
 const STORAGE_WINDOW_KEY: &str = "window";
 
+/// Returns whether OS window geometry (`WindowSettings`: position, size, maximized, fullscreen)
+/// should be loaded, restored, and saved.
+///
+/// On `OpenHarmony`, the OS manages root window placement and sizing, so replaying saved desktop
+/// geometry teleports or resizes the window after launch. App storage and `egui::Memory`
+/// persistence remain unaffected.
+pub(crate) fn should_persist_window_settings() -> bool {
+    should_persist_window_settings_for_target(cfg!(target_env = "ohos"))
+}
+
+fn should_persist_window_settings_for_target(is_ohos: bool) -> bool {
+    !is_ohos
+}
+
 pub fn load_window_settings(_storage: Option<&dyn epi::Storage>) -> Option<WindowSettings> {
     profiling::function_scope!();
+    if !should_persist_window_settings() {
+        return None;
+    }
     #[cfg(feature = "persistence")]
     {
         epi::get_value(_storage?, STORAGE_WINDOW_KEY)
@@ -556,12 +582,26 @@ pub fn load_egui_memory(_storage: Option<&dyn epi::Storage>) -> Option<egui::Mem
 /// hidden window minimizes the root Ability or defers non-root `XComponent` surface creation
 /// (which would deadlock first paint), so the caller's requested visibility is preserved.
 pub fn initial_window_builder(builder: &ViewportBuilder) -> ViewportBuilder {
-    initial_window_builder_for_target(builder, cfg!(target_env = "ohos"))
+    initial_window_builder_for_target(builder, cfg!(target_env = "ohos"), false)
 }
 
-fn initial_window_builder_for_target(builder: &ViewportBuilder, is_ohos: bool) -> ViewportBuilder {
+/// Returns a [`ViewportBuilder`] configured for initial native window creation of a root or
+/// child viewport.
+///
+/// In addition to [`initial_window_builder`]'s visibility handling, on `OpenHarmony` root
+/// viewports clear desktop-oriented initial geometry (`inner_size`, `position`, `maximized`) so
+/// the OS owns initial placement without post-load resize/move jumps.
+pub fn initial_viewport_builder(builder: &ViewportBuilder, is_root: bool) -> ViewportBuilder {
+    initial_window_builder_for_target(builder, cfg!(target_env = "ohos"), is_root)
+}
+
+fn initial_window_builder_for_target(
+    builder: &ViewportBuilder,
+    is_ohos: bool,
+    is_root: bool,
+) -> ViewportBuilder {
     if is_ohos {
-        builder.clone()
+        egui_winit::sanitize_initial_viewport_builder_for_target(builder, true, is_root)
     } else {
         builder.clone().with_visible(false)
     }
@@ -578,14 +618,17 @@ fn should_show_after_first_paint_for_target(builder: &ViewportBuilder, is_ohos: 
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window_builder_for_target, should_show_after_first_paint_for_target};
+    use super::{
+        initial_window_builder_for_target, should_persist_window_settings_for_target,
+        should_show_after_first_paint_for_target,
+    };
     use egui::ViewportBuilder;
 
     #[test]
     fn desktop_starts_hidden_and_shows_after_first_paint_unless_explicitly_hidden() {
         let default_builder = ViewportBuilder::default();
         assert_eq!(
-            initial_window_builder_for_target(&default_builder, false).visible,
+            initial_window_builder_for_target(&default_builder, false, true).visible,
             Some(false),
             "desktop default window should start hidden until first paint"
         );
@@ -596,7 +639,7 @@ mod tests {
 
         let visible_builder = ViewportBuilder::default().with_visible(true);
         assert_eq!(
-            initial_window_builder_for_target(&visible_builder, false).visible,
+            initial_window_builder_for_target(&visible_builder, false, true).visible,
             Some(false),
             "desktop explicitly visible window should start hidden until first paint"
         );
@@ -607,7 +650,7 @@ mod tests {
 
         let hidden_builder = ViewportBuilder::default().with_visible(false);
         assert_eq!(
-            initial_window_builder_for_target(&hidden_builder, false).visible,
+            initial_window_builder_for_target(&hidden_builder, false, true).visible,
             Some(false),
             "desktop explicitly hidden window should remain hidden"
         );
@@ -621,7 +664,7 @@ mod tests {
     fn ohos_preserves_requested_visibility_and_never_defers_first_show() {
         let default_builder = ViewportBuilder::default();
         assert_eq!(
-            initial_window_builder_for_target(&default_builder, true).visible,
+            initial_window_builder_for_target(&default_builder, true, true).visible,
             None,
             "OHOS default window must not force visible=false"
         );
@@ -632,7 +675,7 @@ mod tests {
 
         let visible_builder = ViewportBuilder::default().with_visible(true);
         assert_eq!(
-            initial_window_builder_for_target(&visible_builder, true).visible,
+            initial_window_builder_for_target(&visible_builder, true, true).visible,
             Some(true),
             "OHOS explicitly visible window should stay visible=true"
         );
@@ -643,7 +686,7 @@ mod tests {
 
         let hidden_builder = ViewportBuilder::default().with_visible(false);
         assert_eq!(
-            initial_window_builder_for_target(&hidden_builder, true).visible,
+            initial_window_builder_for_target(&hidden_builder, true, true).visible,
             Some(false),
             "OHOS explicitly hidden window should preserve visible=false"
         );
@@ -651,5 +694,34 @@ mod tests {
             !should_show_after_first_paint_for_target(&hidden_builder, true),
             "OHOS explicitly hidden window must stay hidden until explicitly shown"
         );
+    }
+
+    #[test]
+    fn ohos_skips_window_settings_persistence_and_sanitizes_only_root_geometry() {
+        assert!(
+            should_persist_window_settings_for_target(false),
+            "desktop should keep persisting OS window settings"
+        );
+        assert!(
+            !should_persist_window_settings_for_target(true),
+            "OHOS must skip loading/saving OS window geometry"
+        );
+
+        let builder = ViewportBuilder::default()
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([640.0, 480.0])
+            .with_position([40.0, 60.0])
+            .with_maximized(true);
+
+        let ohos_root = initial_window_builder_for_target(&builder, true, true);
+        assert_eq!(ohos_root.inner_size, None);
+        assert_eq!(ohos_root.position, None);
+        assert_eq!(ohos_root.maximized, None);
+        assert_eq!(ohos_root.min_inner_size, builder.min_inner_size);
+
+        let ohos_child = initial_window_builder_for_target(&builder, true, false);
+        assert_eq!(ohos_child.inner_size, builder.inner_size);
+        assert_eq!(ohos_child.position, builder.position);
+        assert_eq!(ohos_child.maximized, builder.maximized);
     }
 }

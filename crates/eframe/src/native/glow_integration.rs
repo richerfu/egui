@@ -418,7 +418,7 @@ impl<'app> GlowWinitApp<'app> {
             );
             // Start hidden on desktop until the first frame on the normal windowed path;
             // on OpenHarmony preserve caller visibility.
-            epi_integration::initial_window_builder(&viewport_builder)
+            epi_integration::initial_viewport_builder(&viewport_builder, true)
         };
 
         let mut glutin_window_context = unsafe {
@@ -1856,7 +1856,8 @@ impl GlutinWindowContext {
         let Some(failed) = self.failed_opens.as_mut() else {
             return;
         };
-        let builder = epi_integration::initial_window_builder(&viewport.builder);
+        let builder =
+            epi_integration::initial_viewport_builder(&viewport.builder, id == ViewportId::ROOT);
         let show_after_first_paint =
             epi_integration::should_show_after_first_paint(&viewport.builder);
         let Some((window, info, surface)) = failed.prepare(id, || {
@@ -1970,7 +1971,10 @@ impl GlutinWindowContext {
             // adapter must also be attached before the window is first shown. On OpenHarmony,
             // preserve caller visibility so root isn't minimized and non-root windows create their
             // XComponent surface.
-            let window_builder = epi_integration::initial_window_builder(&viewport.builder);
+            let window_builder = epi_integration::initial_viewport_builder(
+                &viewport.builder,
+                viewport_id == ViewportId::ROOT,
+            );
             let (window, viewport_info) = create_window_for_viewport(
                 &self.egui_ctx,
                 &self.gl_config,

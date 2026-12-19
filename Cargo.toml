@@ -179,7 +179,7 @@ winit = { version = "0.30.13", default-features = false }
 # The Craft suite's reviewed immutable winit fork, extended with OpenHarmony lifecycle,
 # clipboard, IME (including ordered IME reset completion), and Latin-letter shortcut support.
 [patch.crates-io]
-winit = { git = "https://github.com/richerfu/winit.git", rev = "2faf8cbbad9b4f3e322923e7c153b8578279e4d0" }
+winit = { git = "https://github.com/richerfu/winit.git", rev = "5ba4ffa1a8c3fd8190a4f18209111e2860706757" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
