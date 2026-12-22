@@ -112,6 +112,9 @@ struct WinitAppWrapper<T: WinitApp> {
     run_and_return: bool,
     #[cfg(target_env = "ohos")]
     surfaces_available: bool,
+    /// Whether a suspend already wrote the persistence state this resume cycle.
+    #[cfg(any(target_env = "ohos", test))]
+    suspend_save: SuspendSave,
 }
 
 impl<T: WinitApp> WinitAppWrapper<T> {
@@ -126,7 +129,40 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             run_and_return,
             #[cfg(target_env = "ohos")]
             surfaces_available: false,
+            #[cfg(any(target_env = "ohos", test))]
+            suspend_save: SuspendSave::default(),
         }
+    }
+
+    /// The save half of `suspended()`: write the persistence state on the first suspend of a
+    /// resume cycle, and nothing on a repeat. Returns whether it wrote.
+    #[cfg(any(target_env = "ohos", test))]
+    fn save_on_suspend_once(&mut self) -> bool {
+        if self.suspend_save.begin_suspend() {
+            save_on_suspend(&mut self.winit_app);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The save half of `EventResult::Save`: write unless a suspend already wrote this cycle,
+    /// recording the write so a later `Suspended` does not write again. Returns whether it wrote.
+    #[cfg(any(target_env = "ohos", test))]
+    fn save_on_event_result_once(&mut self) -> bool {
+        if self.suspend_save.event_save_allowed() {
+            self.suspend_save.mark_written();
+            save_on_suspend(&mut self.winit_app);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The save half of `resumed()`: a resume starts a new suspend/resume cycle.
+    #[cfg(any(target_env = "ohos", test))]
+    fn resumed_after_suspend(&mut self) {
+        self.suspend_save.resume();
     }
 
     fn handle_event_result(
@@ -259,8 +295,21 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         }
 
         if save {
-            log::debug!("Received an EventResult::Save - saving app state");
-            self.winit_app.save();
+            // Exactly one write per suspend/resume cycle, whichever order the two events arrive
+            // in: `suspended()` writes first and suppresses this `EventResult::Save`, or this save
+            // writes first and records it so a later `Suspended` writes nothing. A resume starts a
+            // new cycle. On OpenHarmony the ability may go away after the suspend, so the write
+            // must happen then rather than only on the destroy path.
+            #[cfg(target_env = "ohos")]
+            let wrote = self.save_on_event_result_once();
+            #[cfg(not(target_env = "ohos"))]
+            let wrote = {
+                self.winit_app.save();
+                true
+            };
+            if wrote {
+                log::debug!("Received an EventResult::Save - saving app state");
+            }
         }
 
         if exit {
@@ -422,6 +471,53 @@ impl<T: WinitApp> WinitAppWrapper<T> {
     }
 }
 
+/// Write the app's persistence state as the platform suspends it, through the same
+/// [`WinitApp::save`] the `EventResult::Save` path uses. `OpenHarmony` can destroy the ability after
+/// a suspend without a `Destroyed` event, so the state must be written before returning; a desktop
+/// suspend keeps the app alive and saves nothing here. Compiled for the OHOS handler and its test.
+#[cfg(any(target_env = "ohos", test))]
+fn save_on_suspend(app: &mut impl WinitApp) {
+    app.save();
+}
+
+/// Whether a suspend wrote the persistence state in the current resume cycle. A repeated
+/// `Suspended` before the resume, and the integration's `EventResult::Save` for that same suspend,
+/// write nothing more; a resume starts a new cycle.
+#[cfg(any(target_env = "ohos", test))]
+#[derive(Default)]
+struct SuspendSave {
+    written: bool,
+}
+
+#[cfg(any(target_env = "ohos", test))]
+impl SuspendSave {
+    /// The first suspend of a cycle returns `true` (write the state); a repeat returns `false`.
+    fn begin_suspend(&mut self) -> bool {
+        if self.written {
+            false
+        } else {
+            self.written = true;
+            true
+        }
+    }
+
+    /// Record a write from the `EventResult::Save` path so a later suspend in the same cycle
+    /// writes nothing more.
+    fn mark_written(&mut self) {
+        self.written = true;
+    }
+
+    /// The `EventResult::Save` path writes unless a suspend already wrote this cycle.
+    fn event_save_allowed(&self) -> bool {
+        !self.written
+    }
+
+    /// A resume starts a new suspend/resume cycle.
+    fn resume(&mut self) {
+        self.written = false;
+    }
+}
+
 impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_env = "ohos")]
@@ -429,6 +525,9 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
             self.surfaces_available = false;
             self.windows_next_repaint_times.clear();
             self.windows_redraw_deadlines.clear();
+            // The ability may be destroyed before it resumes, so write the persistence path now.
+            // A repeated suspend before the resume writes it only once.
+            self.save_on_suspend_once();
         }
         profiling::scope!("Event::Suspended");
 
@@ -442,6 +541,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         #[cfg(target_env = "ohos")]
         {
             self.surfaces_available = true;
+            self.resumed_after_suspend();
         }
         profiling::scope!("Event::Resumed");
 
@@ -1292,5 +1392,159 @@ mod tests {
         route_window(&mut routes, second, document, &mut replaced);
         route_window(&mut routes, second, document, &mut replaced);
         assert_eq!(replaced, [(first, second)]);
+    }
+}
+
+#[cfg(test)]
+mod suspend_tests {
+    use std::sync::Arc;
+
+    use egui::ViewportId;
+    use winit::window::{Window, WindowId};
+
+    #[cfg(feature = "accesskit")]
+    use egui_winit::accesskit_winit;
+
+    use super::{EventResult, PassMode, WinitApp, WinitAppWrapper};
+
+    /// A [`WinitApp`] that counts the persistence saves `save_on_suspend` asks for.
+    #[derive(Default)]
+    struct SaveCounter {
+        saves: usize,
+    }
+
+    impl WinitApp for SaveCounter {
+        fn egui_ctx(&self) -> Option<&egui::Context> {
+            None
+        }
+
+        fn window(&self, _window_id: WindowId) -> Option<Arc<Window>> {
+            None
+        }
+
+        fn window_id_from_viewport_id(&self, _id: ViewportId) -> Option<WindowId> {
+            None
+        }
+
+        fn save(&mut self) {
+            self.saves += 1;
+        }
+
+        fn save_and_destroy(&mut self) {}
+
+        fn run_ui_and_paint(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+            _window_id: WindowId,
+            _mode: PassMode,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        fn suspended(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        fn resumed(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        fn device_event(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+            _device_id: winit::event::DeviceId,
+            _event: winit::event::DeviceEvent,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        fn window_event(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+            _window_id: WindowId,
+            _event: winit::event::WindowEvent,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+
+        #[cfg(feature = "accesskit")]
+        fn on_accesskit_event(
+            &mut self,
+            _event: accesskit_winit::Event,
+        ) -> crate::Result<EventResult> {
+            Ok(EventResult::Wait)
+        }
+    }
+
+    /// `OpenHarmony` can destroy the ability after a suspend without a destroy event, so the
+    /// persistence path must be written then, as `EventResult::Save` writes it.
+    ///
+    /// The seam is the wrapper's save half of `suspended()`/`resumed()`; the real `Suspended` event
+    /// and the integration's storage write need the device, so that end-to-end step is left to
+    /// on-device acceptance.
+    #[test]
+    fn eframe_suspended_saves_persistence_once_per_cycle() {
+        // Order A: the suspend arrives first, then the integration's EventResult::Save for it.
+        let mut wrapper = WinitAppWrapper::new(SaveCounter::default(), false);
+        assert!(
+            wrapper.save_on_suspend_once(),
+            "the first suspend writes the persistence state"
+        );
+        assert_eq!(
+            wrapper.winit_app.saves, 1,
+            "a suspend writes the persistence state once"
+        );
+
+        assert!(
+            !wrapper.save_on_suspend_once(),
+            "a repeated suspend before the resume writes nothing more"
+        );
+        assert_eq!(wrapper.winit_app.saves, 1);
+        assert!(
+            !wrapper.save_on_event_result_once(),
+            "the same suspend's EventResult::Save does not write again"
+        );
+        assert_eq!(wrapper.winit_app.saves, 1);
+
+        // A resume starts a new cycle, so the next suspend writes again.
+        wrapper.resumed_after_suspend();
+        assert!(
+            wrapper.save_on_suspend_once(),
+            "a suspend after a resume writes again"
+        );
+        assert_eq!(wrapper.winit_app.saves, 2);
+
+        // Order B: the integration's EventResult::Save arrives before the suspend. It writes, and
+        // records the write so the suspend that follows does not write a second time.
+        let mut wrapper = WinitAppWrapper::new(SaveCounter::default(), false);
+        assert!(
+            wrapper.save_on_event_result_once(),
+            "EventResult::Save writes the persistence state"
+        );
+        assert!(
+            !wrapper.save_on_event_result_once(),
+            "a repeated EventResult::Save in the same cycle writes nothing"
+        );
+        assert!(
+            !wrapper.save_on_suspend_once(),
+            "the suspend after that save writes nothing more"
+        );
+        assert_eq!(
+            wrapper.winit_app.saves, 1,
+            "exactly one write per cycle in either event order"
+        );
+
+        wrapper.resumed_after_suspend();
+        assert!(
+            wrapper.save_on_suspend_once(),
+            "a resume after the save-first order starts a new cycle"
+        );
+        assert_eq!(wrapper.winit_app.saves, 2);
     }
 }
