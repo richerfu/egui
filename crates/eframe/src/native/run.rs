@@ -661,12 +661,20 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
             if !self.surfaces_available {
                 return;
             }
-            if matches!(event, winit::event::WindowEvent::Destroyed)
-                && self
-                    .winit_app
-                    .window_id_from_viewport_id(egui::ViewportId::ROOT)
-                    == Some(window_id)
-            {
+            let is_root = self
+                .winit_app
+                .window_id_from_viewport_id(egui::ViewportId::ROOT)
+                == Some(window_id);
+            // A minimized OHOS window can keep its surface until the process is
+            // reclaimed. In that case winit sends Occluded without Suspended.
+            if is_root && let winit::event::WindowEvent::Occluded(hidden) = &event {
+                if *hidden {
+                    self.save_on_suspend_once();
+                } else {
+                    self.resumed_after_suspend();
+                }
+            }
+            if is_root && matches!(event, winit::event::WindowEvent::Destroyed) {
                 self.winit_app.save_and_destroy();
                 self.surfaces_available = false;
                 self.windows_next_repaint_times.clear();
