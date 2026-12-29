@@ -407,6 +407,22 @@ fn clipboard_input_claims_origin(event: &winit::event::WindowEvent) -> bool {
     }
 }
 
+/// Text a key's logical value carries on platforms whose backend does not
+/// fill `KeyEvent::text` itself.
+#[cfg(not(target_env = "ohos"))]
+fn logical_key_fallback_text(logical_key: &winit::keyboard::Key) -> Option<&str> {
+    logical_key.to_text()
+}
+
+/// winit OHOS fills `KeyEvent::text` for printable keys itself, and a missing
+/// text there means the IME owns that key's text and delivers the inserted
+/// character as an `Ime::Commit` instead: inserting the logical key here as
+/// well would duplicate a converted character (#33).
+#[cfg(target_env = "ohos")]
+fn logical_key_fallback_text(_logical_key: &winit::keyboard::Key) -> Option<&str> {
+    None
+}
+
 /// Batch origins resolved for output, or a marker that this build/display has no Wayland
 /// origin transport. Keeping this type available on every platform avoids cfg-dependent
 /// arguments to the command-processing helpers.
@@ -3536,7 +3552,7 @@ impl State {
         if let Some(text) = text
             .as_ref()
             .map(|t| t.as_str())
-            .or_else(|| winit_logical_key.to_text())
+            .or_else(|| logical_key_fallback_text(winit_logical_key))
         {
             // Make sure there is text, and that it is not control characters
             // (e.g. delete is sent as "\u{f728}" on macOS).
